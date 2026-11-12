@@ -129,7 +129,8 @@ def mask(secret):
 
 @app.route("/")
 def index():
-    return render_template("index.html")
+    # v= 当前版本号：让静态资源带版本戳，热更新后浏览器/webview 不会继续用缓存的旧 JS
+    return render_template("index.html", v=updater.local_version().get("short") or "")
 
 
 @app.route("/api/config", methods=["GET"])
