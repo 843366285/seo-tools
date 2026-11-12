@@ -1,0 +1,5 @@
+# Windows 批处理必须保持 CRLF，否则 cmd.exe 解析多行块会失败
+*.bat text eol=crlf
+
+# 统一换行策略
+* text=auto

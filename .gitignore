@@ -1,0 +1,8 @@
+# 密钥与凭据，不入库
+config.json
+gsc_credentials.json
+
+# 运行产物
+data/
+__pycache__/
+*.pyc

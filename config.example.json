@@ -1,0 +1,11 @@
+{
+  "serper_api_key": "",
+  "deepseek_api_key": "",
+  "deepseek_base_url": "https://api.deepseek.com",
+  "deepseek_model": "deepseek-chat",
+  "wp_url": "https://fitfeverwear.com",
+  "wp_user": "",
+  "wp_app_password": "",
+  "gsc_site_url": "sc-domain:fitfeverwear.com",
+  "gsc_credentials_path": "gsc_credentials.json"
+}

@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI-SEO工具（试运行）</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="logo">SEO</span>
+    <div>
+      <h1>AI-SEO工具（试运行）</h1>
+      <p class="sub">评论驱动选题 · AI 结构化内容 · Google 收录获客</p>
+    </div>
+  </div>
+  <span id="config-status" class="status"><span class="dot"></span>检查配置中…</span>
+</header>
+
+<nav class="tabs">
+  <button class="tab active" data-tab="collect">① 数据采集</button>
+  <button class="tab" data-tab="scoring">② 选题评分</button>
+  <button class="tab" data-tab="generate">③ 文章生成</button>
+  <button class="tab" data-tab="publish">④ 发布 WordPress</button>
+  <button class="tab" data-tab="index">⑤ 收录检查</button>
+  <button class="tab" data-tab="files">⑥ 文件</button>
+  <button class="tab" data-tab="config">⚙ 配置</button>
+</nav>
+
+<main class="panels">
+
+  <!-- ① 数据采集 -->
+  <section id="tab-collect" class="panel active">
+    <div class="card">
+      <h2>① 数据采集 <span class="tag">Serper.dev</span></h2>
+      <p class="hint">每行输入一个关键词。工具会抓取 Google 自然结果 + People Also Ask 问题，导出为 Excel。</p>
+      <textarea id="collect-queries" rows="8"
+        placeholder="swimwear manufacturer low MOQ&#10;how to start a swimwear brand&#10;swimwear tech pack template&#10;swimsuit fabric guide nylon spandex"></textarea>
+      <div class="row">
+        <label>市场 gl <input id="collect-gl" value="us"></label>
+        <label>语言 hl <input id="collect-hl" value="en"></label>
+        <button id="btn-collect" class="primary">开始采集</button>
+      </div>
+      <div id="collect-result" class="result"></div>
+    </div>
+  </section>
+
+  <!-- ② 选题评分 -->
+  <section id="tab-scoring" class="panel">
+    <div class="card">
+      <h2>② 选题评分 <span class="tag">Excel 模板</span></h2>
+      <p class="hint">基于「数据采集」导出的原始数据，自动生成带评分公式的 Excel。打开填写 1–5 分后，加权得分和优先级自动计算。</p>
+      <div class="row">
+        <button id="btn-scoring" class="primary">生成评分表</button>
+        <span id="scoring-file" class="filelink"></span>
+      </div>
+      <div id="scoring-result" class="result"></div>
+      <h3>评分维度（权重）</h3>
+      <table class="mini">
+        <tr><td>受众相关</td><td>20%</td><td>目标受众是否关心</td></tr>
+        <tr><td>痛点强度</td><td>20%</td><td>问题有多痛</td></tr>
+        <tr><td>商业距离</td><td>20%</td><td>离转化有多近</td></tr>
+        <tr><td>能力匹配</td><td>15%</td><td>品牌能否接住</td></tr>
+        <tr><td>SEO/GEO 潜力</td><td>10%</td><td>搜索量 + AI 可见性</td></tr>
+        <tr><td>证据强度</td><td>10%</td><td>有无真实评论/数据支撑</td></tr>
+        <tr><td>差异化</td><td>5%</td><td>与竞品的区分度</td></tr>
+      </table>
+    </div>
+  </section>
+
+  <!-- ③ 文章生成 -->
+  <section id="tab-generate" class="panel">
+    <div class="card">
+      <h2>③ 文章生成 <span class="tag">DeepSeek</span></h2>
+      <p class="hint">输入选题和目标关键词，AI 按 SEO 结构生成英文文章草稿。生成后请务必人工核查事实与数据。</p>
+      <label>选题标题<input id="gen-topic" placeholder="e.g. How to Choose a Swimwear Manufacturer for Small Brands"></label>
+      <label>目标关键词<input id="gen-keyword" placeholder="e.g. swimwear manufacturer low MOQ"></label>
+      <label>产品信息（可选）<textarea id="gen-product" rows="2" placeholder="fitfeverwear swimwear/activewear products"></textarea></label>
+      <label>People Also Ask（每行一个）<textarea id="gen-paa" rows="4" placeholder="what is the minimum order quantity for swimwear&#10;how long does swimwear production take"></textarea></label>
+      <div class="row">
+        <button id="btn-generate" class="primary">生成文章</button>
+        <span id="gen-file" class="filelink"></span>
+      </div>
+      <div id="generate-result" class="result"><pre id="gen-output"></pre></div>
+    </div>
+  </section>
+
+  <!-- ④ 发布 -->
+  <section id="tab-publish" class="panel">
+    <div class="card">
+      <h2>④ 发布到 WordPress <span class="tag">REST API</span></h2>
+      <p class="hint">将文章发布到 WordPress（默认草稿，确认无误后可改为发布）。</p>
+      <label>文章标题<input id="pub-title" placeholder="文章标题"></label>
+      <label>正文（Markdown）<textarea id="pub-content" rows="12" placeholder="粘贴 Markdown 正文，或点击「填入上次生成的文章」"></textarea></label>
+      <div class="row">
+        <button id="btn-fill-gen">填入上次生成的文章</button>
+        <label>状态
+          <select id="pub-status">
+            <option value="draft">草稿 draft</option>
+            <option value="publish">发布 publish</option>
+          </select>
+        </label>
+        <button id="btn-publish" class="primary">发布</button>
+      </div>
+      <div id="publish-result" class="result"></div>
+    </div>
+  </section>
+
+  <!-- ⑤ 收录检查 -->
+  <section id="tab-index" class="panel">
+    <div class="card">
+      <h2>⑤ 收录检查 <span class="tag">Search Console</span></h2>
+      <p class="hint">检查文章 URL 是否已被 Google 收录。需要先在配置页填写 Search Console 凭据。</p>
+      <label>文章 URL<input id="idx-url" placeholder="https://fitfeverwear.com/blog/how-to-choose-swimwear-manufacturer"></label>
+      <div class="row">
+        <button id="btn-index" class="primary">检查收录</button>
+      </div>
+      <div id="index-result" class="result"></div>
+    </div>
+  </section>
+
+  <!-- ⑥ 文件 -->
+  <section id="tab-files" class="panel">
+    <div class="card">
+      <h2>⑥ 生成的文件</h2>
+      <p class="hint">所有导出的 Excel 和文章草稿都在这里，可点击下载。</p>
+      <div id="files-result" class="result"></div>
+    </div>
+  </section>
+
+  <!-- ⚙ 配置 -->
+  <section id="tab-config" class="panel">
+    <div class="card">
+      <h2>⚙ 配置</h2>
+      <p class="hint">API Key 仅保存在本机 config.json，不会上传。留空则不修改。</p>
+
+      <h3>Serper.dev（Google SERP）</h3>
+      <label>Serper API Key<input id="cfg-serper" type="password" placeholder="用于 ① 数据采集"></label>
+
+      <h3>DeepSeek（AI 生成）</h3>
+      <label>DeepSeek API Key<input id="cfg-deepseek" type="password" placeholder="用于 ③ 文章生成"></label>
+      <label>Base URL<input id="cfg-ds-base" placeholder="https://api.deepseek.com"></label>
+      <label>Model<input id="cfg-ds-model" placeholder="deepseek-chat"></label>
+
+      <h3>WordPress</h3>
+      <label>站点 URL<input id="cfg-wp-url" placeholder="https://fitfeverwear.com"></label>
+      <label>用户名<input id="cfg-wp-user" placeholder="WordPress 用户名"></label>
+      <label>应用密码<input id="cfg-wp-pwd" type="password" placeholder="WordPress Application Password"></label>
+
+      <h3>Google Search Console</h3>
+      <label>站点 URL<input id="cfg-gsc-site" placeholder="sc-domain:fitfeverwear.com"></label>
+      <label>凭据文件<input id="cfg-gsc-cred" placeholder="gsc_credentials.json"></label>
+
+      <div class="row">
+        <button id="btn-save-config" class="primary">保存配置</button>
+        <span id="config-msg"></span>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<footer class="footer">
+  AI-SEO工具（试运行） · 数据仅存本机 · 生成内容需人工核查
+</footer>
+
+<script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>

@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+"""桌面启动器（方案 A）：Flask 本地服务 + pywebview 原生窗口
+打包成单个 .exe 后，双击即用，无需安装 Python。
+"""
+import socket
+import sys
+import threading
+import time
+from pathlib import Path
+
+import webview
+
+BASE_DIR = Path(__file__).parent
+sys.path.insert(0, str(BASE_DIR))
+
+from app import app  # noqa: E402
+
+HOST = "127.0.0.1"
+PORT = 5000
+
+
+def find_free_port(preferred=PORT, max_tries=20):
+    """优先用 preferred，被占用则顺延"""
+    for port in range(preferred, preferred + max_tries):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            if s.connect_ex((HOST, port)) != 0:
+                return port
+    return preferred
+
+
+def run_server(port):
+    app.run(host=HOST, port=port, debug=False, use_reloader=False)
+
+
+def main():
+    port = find_free_port()
+    if port != PORT:
+        print(f"[提示] 端口 {PORT} 已被占用，自动改用 {port}")
+
+    # 后台启动 Flask
+    t = threading.Thread(target=run_server, args=(port,), daemon=True)
+    t.start()
+
+    # 等待服务就绪
+    for _ in range(40):
+        try:
+            import urllib.request
+            urllib.request.urlopen(f"http://{HOST}:{port}/", timeout=1)
+            break
+        except Exception:
+            time.sleep(0.3)
+
+    # 打开原生窗口
+    print(f"[就绪] 正在打开窗口 → http://{HOST}:{port}")
+    webview.create_window(
+        "AI-SEO工具（试运行）",
+        f"http://{HOST}:{port}",
+        width=1280,
+        height=860,
+        min_size=(960, 640),
+    )
+    webview.start()
+
+
+if __name__ == "__main__":
+    main()

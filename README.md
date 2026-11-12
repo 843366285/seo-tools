@@ -1,1 +1,153 @@
-# seo-tools
+# AI-SEO工具（试运行）
+
+> 场景：fitfeverwear.com · 美国市场 · 英文内容
+> 目标：Google 曝光（排名 → 展示 → 点击 → 自然流量 → 询盘）
+> 方法论：评论驱动选题 · AI 结构化内容 · 数据回流
+
+## 这是什么
+
+一套最小可用的「数据驱动内容生产流水线」，跑通完整闭环：
+
+```
+种子关键词
+   ↓ ① SERP 采集（Google 搜索结果 + People Also Ask）
+原始数据表（Excel）
+   ↓ ② 选题评分（7 维加权）
+Top 10 选题
+   ↓ ③ AI 生成文章（按标准模板）
+文章初稿（Markdown）
+   ↓ ④ 人工核查（事实 + 数据 + 合规）
+发布 WordPress
+   ↓ ⑤ 查收录 / 排名 / 展示
+效果数据（Search Console）→ 回灌选题
+```
+
+## 两种使用方式
+
+### 方式一：桌面应用（推荐）
+
+```
+fitfeverwear-seo-tool/
+├── start-desktop.bat   ← 双击它，打开桌面窗口（需已 pip install）
+├── start.bat           ← 双击它，用浏览器打开（备选）
+├── app.py              # Flask 后端 + Web UI
+├── desktop.py          # pywebview 桌面启动器
+├── core.py             # 核心逻辑（CLI 与桌面应用共用）
+└── web/
+    ├── templates/index.html
+    └── static/style.css, app.js
+```
+
+**启动步骤：**
+
+```bash
+# 1. 安装依赖
+pip install -r requirements.txt
+
+# 2. 双击 start-desktop.bat（桌面窗口）或 start.bat（浏览器）
+```
+
+首次使用需在「⚙ 配置」页填入 API Key（仅保存在本机 config.json）。
+
+### 方式二：命令行（给技术用）
+
+```bash
+# ① 采集 SERP
+python scripts/01_serp_collector.py \
+  --queries "swimwear manufacturer" "how to start a swimwear brand"
+
+# ② 生成选题评分表（打开 Excel 填 D–J 列，K/L 自动算）
+python scripts/02_topic_scorer.py \
+  --input data/serp_raw.xlsx --output data/topics_scored.xlsx
+
+# ③ 生成文章
+python scripts/03_article_generator.py \
+  --topic "how to start a swimwear brand" \
+  --keyword "swimwear manufacturer"
+
+# ④ 发布到 WordPress（先 draft）
+python scripts/04_wp_publisher.py --file data/article.md --status draft
+
+# ⑤ 查收录
+python scripts/05_gsc_checker.py --url "https://fitfeverwear.com/your-article"
+```
+
+## 目录结构
+
+```
+fitfeverwear-seo-tool/
+├── README.md                      # 本文件
+├── requirements.txt               # Python 依赖
+├── config.example.json            # 配置模板（复制为 config.json 填密钥）
+├── app.py                         # Flask 后端 + Web UI（桌面应用）
+├── desktop.py                     # pywebview 桌面启动器
+├── core.py                        # 核心逻辑（共用）
+├── start.bat                      # 一键启动（浏览器版）
+├── start-desktop.bat              # 一键启动（桌面窗口版）
+├── web/
+│   ├── templates/index.html       # 前端页面
+│   └── static/                    # CSS + JS
+├── scripts/                       # CLI 脚本（与 core.py 等价）
+│   ├── 01_serp_collector.py
+│   ├── 02_topic_scorer.py
+│   ├── 03_article_generator.py
+│   ├── 04_wp_publisher.py
+│   └── 05_gsc_checker.py
+├── templates/
+│   ├── fitfeverwear-seo-content-SKILL.md   # 标准说明书（核心资产）
+│   └── article-prompt-template.md          # 文章生成 prompt 模板
+└── data/                          # 输出目录（自动生成）
+```
+
+## 配置密钥
+
+复制 `config.example.json` 为 `config.json`，填入：
+
+| 密钥 | 获取地址 | 费用 |
+|---|---|---|
+| `serper_api_key` | https://serper.dev 注册 | 免费 2500 次（够验证） |
+| `deepseek_api_key` | https://platform.deepseek.com | 按量付费，很便宜 |
+| `wp_user` / `wp_app_password` | WordPress 后台 → 用户 → 个人资料 → 应用密码 | 免费 |
+| `gsc_credentials_path` | Google Cloud Console 创建服务账号 | 免费 |
+
+## 关键说明
+
+- **数据源**：默认 Serper.dev（免费额度足够验证），可换 SerpApi
+- **AI**：默认 DeepSeek（便宜），可换任何 OpenAI 兼容 API
+- **发布**：默认 WordPress REST API；若站点不是 WordPress，需调整
+- **标准**：`templates/fitfeverwear-seo-content-SKILL.md` 是核心资产，每次生成内容都按它来
+- **安全**：API Key 仅保存在本机 `config.json`，不上传，且已被 `.gitignore` 忽略
+
+## ⚠️ 前置条件
+
+**fitfeverwear.com 当前域名过期、未续费**（原话："还有过期了，没有续费，想换新的服务器"）。
+
+发布前需要先解决：
+1. 续费域名 + 换服务器；或
+2. 先用测试 WordPress 站（或 zjsouthhome.com）跑通流程，上线后再切换。
+
+## 注意事项
+
+- 不要编造价格、MOQ、认证等事实（需人工核查）
+- AI 生成内容必须人工核查后再发布
+- 遵守 Google 内容政策，避免薄内容/关键词堆砌
+- 评论营销、社媒自动化有平台合规风险，先不碰
+
+## 后续迭代方向
+
+- 评论驱动选题（接入 Reddit / 什么值得买 / 小红书评论）
+- 多站点/多品牌配置
+- 数据回流（GA + GSC → 淘汰无转化选题）
+- 打包成单个 `.exe`（PyInstaller）
+
+## ⚠️ 打不开？先看这里
+
+| 现象 | 原因 | 解决 |
+|---|---|---|
+| 双击没反应 / 报「不是内部或外部命令」 | `.bat` 是 **LF 换行**，cmd.exe 需要 **CRLF**，多行 `for` 块会被拆碎 | 用 VS Code 右下角把换行符改为 `CRLF` 再保存；或执行 `python -c "p='start-desktop.bat';d=open(p,'rb').read();open(p,'wb').write(d.replace(b'\r\n',b'\n').replace(b'\n',b'\r\n'))"` |
+| `No module named 'flask'` | 机器上有多个 Python，启动器用了没装依赖的那个 | 启动器已自动寻找带依赖的 Python；仍报错则手动 `%PYEXE% -m pip install -r requirements.txt` |
+| 窗口空白 / 一直转圈 | 端口被占，Flask 没起来 | 启动器已自动避让端口；仍失败就关掉占用 5000 端口的程序 |
+| `No module named 'webview'` | 缺依赖 | 启动器会自动安装 |
+
+**关键提醒**：`.bat` 文件必须保持 CRLF 换行。VS Code 默认 LF，保存后脚本会直接失效。
+
