@@ -107,13 +107,32 @@ fitfeverwear-seo-tool/
 |---|---|---|
 | `serper_api_key` | https://serper.dev 注册 | 免费 2500 次（够验证） |
 | `deepseek_api_key` | https://platform.deepseek.com | 按量付费，很便宜 |
+| `u2_flash_api_key` | 云知声 MaaS 平台（https://maas.unisound.com/） | 新用户有免费额度 |
+| `spark_x26_api_key` | 讯飞星辰 MaaS 平台（https://maas.xfyun.cn/modelSquare） | 限时免费 / 限量免费额度 |
 | `wp_user` / `wp_app_password` | WordPress 后台 → 用户 → 个人资料 → 应用密码 | 免费 |
 | `gsc_credentials_path` | Google Cloud Console 创建服务账号 | 免费 |
+
+### AI 模型服务商（③ 文章生成）
+
+「⚙ 配置」页可下拉选择四家：
+
+| `ai_provider` | 接口地址 | 模型 | Key 字段 |
+|---|---|---|---|
+| `deepseek` | `https://api.deepseek.com` | `deepseek-chat` | `deepseek_api_key` |
+| `u2-flash` | `https://maas-api.unisound.com/v1` | `u2-flash` | `u2_flash_api_key` |
+| `spark-x2.6` | `https://maas-api.cn-huabei-1.xf-yun.com/v2` | `spark-x2.6` | `spark_x26_api_key` |
+| `custom` | 手动填写 | 手动填写 | `deepseek_api_key` |
+
+均为 OpenAI 兼容的 `/chat/completions` + Bearer 认证，所选服务商的 Key 互相独立保存，切换时无需重填。
+
+**密钥免手填**：点击配置页的「从 models.json 导入密钥」，会读取 `~/.workbuddy/models.json`，自动填入 u2-flash / spark-x2.6 / deepseek 的 Key 并保存（只读取这几个 id，其他密钥不下发）。
+
+**测连通性**：点击「测试连接」会用当前表单参数发一次最小请求，返回成功或具体报错（401 / 404 / 限流等）。
 
 ## 关键说明
 
 - **数据源**：默认 Serper.dev（免费额度足够验证），可换 SerpApi
-- **AI**：默认 DeepSeek（便宜），可换任何 OpenAI 兼容 API
+- **AI**：默认 DeepSeek（便宜），可在配置页下拉切换 u2-flash / spark-x2.6 / 任意 OpenAI 兼容 API
 - **发布**：默认 WordPress REST API；若站点不是 WordPress，需调整
 - **标准**：`templates/fitfeverwear-seo-content-SKILL.md` 是核心资产，每次生成内容都按它来
 - **安全**：API Key 仅保存在本机 `config.json`，不上传，且已被 `.gitignore` 忽略

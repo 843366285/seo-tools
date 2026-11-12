@@ -32,9 +32,11 @@ async function checkConfig() {
   const el = $("config-status");
   try {
     const cfg = await api("/api/config");
+    const preset = (cfg.providers || {})[cfg.ai_provider] || {};
+    const aiKeyName = preset.key || "deepseek_api_key";
     const need = [];
     if (!cfg.serper_api_key) need.push("Serper");
-    if (!cfg.deepseek_api_key) need.push("DeepSeek");
+    if (!cfg[aiKeyName] && !cfg.deepseek_api_key) need.push(preset.name || "AI 模型");
     if (!cfg.wp_user) need.push("WordPress");
     if (need.length === 0) {
       el.innerHTML = '<span class="dot"></span>配置就绪';
@@ -50,37 +52,90 @@ async function checkConfig() {
 }
 
 // ---------- 配置页 ----------
-const CONFIG_KEYS = [
-  "serper_api_key", "deepseek_api_key", "deepseek_base_url", "deepseek_model",
-  "wp_url", "wp_user", "wp_app_password",
-  "gsc_site_url", "gsc_credentials_path",
-];
+// 预设由后端 /api/config 下发，保持前后端一致
+let PROVIDER_PRESETS = {};
+
+const CONFIG_MAP = {
+  serper_api_key: "cfg-serper",
+  deepseek_api_key: "cfg-key-deepseek",
+  u2_flash_api_key: "cfg-key-u2-flash",
+  spark_x26_api_key: "cfg-key-spark-x2.6",
+  deepseek_base_url: "cfg-ds-base",
+  deepseek_model: "cfg-ds-model",
+  wp_url: "cfg-wp-url",
+  wp_user: "cfg-wp-user",
+  wp_app_password: "cfg-wp-pwd",
+  gsc_site_url: "cfg-gsc-site",
+  gsc_credentials_path: "cfg-gsc-cred",
+};
+
+// 服务商 → 对应的 API Key 输入框
+const KEY_FIELD = {
+  deepseek: "cfg-key-deepseek",
+  "u2-flash": "cfg-key-u2-flash",
+  "spark-x2.6": "cfg-key-spark-x2.6",
+  custom: "cfg-key-deepseek",
+};
+
+// models.json 里的模型 id → 本工具字段
+const IMPORT_TARGET = {
+  "spark-x2.6": { key: "cfg-key-spark-x2.6", provider: "spark-x2.6", model: "spark-x2.6" },
+  "u2-flash": { key: "cfg-key-u2-flash", provider: "u2-flash", model: "u2-flash" },
+  "deepseek-v4-flash": { key: "cfg-key-deepseek", provider: "deepseek", model: "deepseek-v4-flash" },
+  "deepseek-v4-pro": { key: "cfg-key-deepseek", provider: "deepseek", model: "deepseek-v4-pro" },
+};
+
+// 切换服务商：显示对应 Key 输入框，并按预设填充 Base URL / Model
+function syncProviderUI(provider, opts = {}) {
+  const presets = PROVIDER_PRESETS;
+  const preset = presets[provider];
+  document.querySelectorAll(".key-field").forEach((el) => {
+    el.classList.toggle("on", el.dataset.provider === provider);
+  });
+  const baseEl = $("cfg-ds-base");
+  const modelEl = $("cfg-ds-model");
+  const hint = $("cfg-ai-hint");
+  if (!preset) {
+    hint.textContent = "自定义接口：请手动填写 Base URL 与 Model。";
+    return;
+  }
+  const knownBases = Object.values(presets).map((p) => p.base_url).filter(Boolean);
+  const knownModels = Object.values(presets).map((p) => p.model).filter(Boolean);
+  const force = !!opts.force;
+  if (force || !baseEl.value.trim() || knownBases.includes(baseEl.value.trim())) {
+    baseEl.value = preset.base_url || "";
+  }
+  if (force || !modelEl.value.trim() || knownModels.includes(modelEl.value.trim())) {
+    modelEl.value = preset.model || "";
+  }
+  hint.textContent = preset.doc
+    ? `将调用 ${baseEl.value}/chat/completions · 模型 ${modelEl.value} · 文档 ${preset.doc}`
+    : `将调用 ${baseEl.value}/chat/completions · 模型 ${modelEl.value}`;
+}
 
 async function loadConfig() {
   try {
     const cfg = await api("/api/config");
-    const map = {
-      serper_api_key: "cfg-serper",
-      deepseek_api_key: "cfg-deepseek",
-      deepseek_base_url: "cfg-ds-base",
-      deepseek_model: "cfg-ds-model",
-      wp_url: "cfg-wp-url",
-      wp_user: "cfg-wp-user",
-      wp_app_password: "cfg-wp-pwd",
-      gsc_site_url: "cfg-gsc-site",
-      gsc_credentials_path: "cfg-gsc-cred",
-    };
-    for (const [k, id] of Object.entries(map)) {
+    PROVIDER_PRESETS = cfg.providers || {};
+    for (const [k, id] of Object.entries(CONFIG_MAP)) {
       if (cfg[k]) $(id).value = cfg[k];
     }
+    $("cfg-provider").value = cfg.ai_provider || "deepseek";
+    syncProviderUI($("cfg-provider").value);
   } catch (e) { /* ignore */ }
 }
 
-$("btn-save-config").addEventListener("click", async () => {
-  const msg = $("config-msg");
-  const body = {
+$("cfg-provider").addEventListener("change", () => {
+  syncProviderUI($("cfg-provider").value, { force: true });
+});
+
+function collectConfigBody() {
+  return {
     serper_api_key: $("cfg-serper").value.trim(),
-    deepseek_api_key: $("cfg-deepseek").value.trim(),
+    ai_provider: $("cfg-provider").value,
+    deepseek_api_key: $("cfg-key-deepseek").value.trim(),
+    u2_flash_api_key: $("cfg-key-u2-flash").value.trim(),
+    spark_x26_api_key: $("cfg-key-spark-x2.6").value.trim(),
     deepseek_base_url: $("cfg-ds-base").value.trim(),
     deepseek_model: $("cfg-ds-model").value.trim(),
     wp_url: $("cfg-wp-url").value.trim(),
@@ -89,14 +144,92 @@ $("btn-save-config").addEventListener("click", async () => {
     gsc_site_url: $("cfg-gsc-site").value.trim(),
     gsc_credentials_path: $("cfg-gsc-cred").value.trim(),
   };
+}
+
+async function saveConfig() {
+  const msg = $("config-msg");
   try {
-    await post("/api/config", body);
+    await post("/api/config", collectConfigBody());
     msg.textContent = "✓ 已保存";
     msg.className = "msg-ok";
     checkConfig();
+    return true;
   } catch (e) {
     msg.textContent = "✗ " + e.message;
     msg.className = "msg-err";
+    return false;
+  }
+}
+
+$("btn-save-config").addEventListener("click", saveConfig);
+
+// 从 ~/.workbuddy/models.json 读取密钥，填入后自动保存
+$("btn-import-models").addEventListener("click", async () => {
+  const btn = $("btn-import-models");
+  const msg = $("config-msg");
+  btn.disabled = true;
+  btn.textContent = "导入中…";
+  try {
+    const data = await post("/api/models-import", {});
+    const models = data.models || {};
+    const filled = [];
+    const currentProvider = $("cfg-provider").value;
+    for (const [id, m] of Object.entries(models)) {
+      const target = IMPORT_TARGET[id];
+      if (!target) continue;
+      if (m.apiKey) {
+        $(target.key).value = m.apiKey;
+        filled.push(m.name || id);
+      }
+      // 只覆盖当前所选服务商的接口地址，避免把别的厂商地址冲掉
+      if (target.provider === currentProvider) {
+        if (m.url) $("cfg-ds-base").value = m.url;
+        if (target.model) $("cfg-ds-model").value = target.model;
+      }
+    }
+    if (!filled.length) {
+      msg.textContent = "✗ models.json 里没有找到可用密钥";
+      msg.className = "msg-err";
+      return;
+    }
+    await saveConfig();
+    msg.textContent = `✓ 已导入并保存：${filled.join("、")}`;
+    msg.className = "msg-ok";
+    syncProviderUI(currentProvider);
+  } catch (e) {
+    msg.textContent = "✗ " + e.message;
+    msg.className = "msg-err";
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "从 models.json 导入密钥";
+  }
+});
+
+// 测试当前表单里的 AI 接口能否连通
+$("btn-test-ai").addEventListener("click", async () => {
+  const btn = $("btn-test-ai");
+  const msg = $("config-msg");
+  const provider = $("cfg-provider").value;
+  btn.disabled = true;
+  btn.textContent = "测试中…";
+  msg.textContent = "正在连接，请稍候…";
+  msg.className = "";
+  try {
+    const data = await post("/api/test-ai", {
+      provider: provider,
+      api_key: ($(KEY_FIELD[provider]) || $("cfg-key-deepseek")).value.trim(),
+      base_url: $("cfg-ds-base").value.trim(),
+      model: $("cfg-ds-model").value.trim(),
+    });
+    msg.textContent = `✓ 连接成功：${data.name} · ${data.model} · ${data.base_url}` +
+      (data.reply ? ` → “${data.reply}”` : "");
+    msg.className = "msg-ok";
+  } catch (e) {
+    msg.textContent = "✗ " + e.message;
+    msg.className = "msg-err";
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "测试连接";
   }
 });
 

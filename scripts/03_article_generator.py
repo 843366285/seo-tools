@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """③ AI 文章生成器
-按标准模板，调用 OpenAI 兼容 API（默认 DeepSeek）生成英文文章。
+按标准模板，调用 OpenAI 兼容 API 生成英文文章。
+模型服务商由 config.json 的 ai_provider 决定（deepseek / u2-flash / spark-x2.6 / custom）。
 """
 import argparse
 import json
@@ -8,6 +9,9 @@ import sys
 from pathlib import Path
 
 import requests
+
+sys.path.insert(0, str(Path(__file__).parent.parent))
+import core  # noqa: E402
 
 SYSTEM_PROMPT = """You are an expert cross-border e-commerce content writer for the US market.
 You write SEO-optimized, GEO-friendly English articles for fitfeverwear, a swimwear/activewear brand.
@@ -75,20 +79,25 @@ def main():
     parser.add_argument("--keyword", required=True, help="目标关键词")
     parser.add_argument("--paa", nargs="*", help="People Also Ask 问题列表")
     parser.add_argument("--product-info", default=None, help="产品/服务描述")
+    parser.add_argument("--provider", default=None,
+                        choices=["deepseek", "u2-flash", "spark-x2.6", "custom"],
+                        help="覆盖 config.json 里的 ai_provider")
     parser.add_argument("--output", default="data/article.md")
     args = parser.parse_args()
 
     cfg = load_config()
-    api_key = cfg.get("deepseek_api_key")
-    if not api_key:
-        sys.exit("config.json 缺少 deepseek_api_key，请去 https://platform.deepseek.com 注册")
+    if args.provider:
+        cfg["ai_provider"] = args.provider
+    ai = core.resolve_ai_config(cfg)
+    if not ai["api_key"]:
+        sys.exit(f"config.json 缺少 {ai['name']} 的 API Key，请先在「⚙ 配置」页填写")
 
     article = generate(
         args.topic,
         args.keyword,
-        api_key,
-        cfg.get("deepseek_base_url", "https://api.deepseek.com"),
-        cfg.get("deepseek_model", "deepseek-chat"),
+        ai["api_key"],
+        ai["base_url"],
+        ai["model"],
         paa_list=args.paa,
         product_info=args.product_info,
     )

@@ -73,7 +73,7 @@
   <!-- ③ 文章生成 -->
   <section id="tab-generate" class="panel">
     <div class="card">
-      <h2>③ 文章生成 <span class="tag">DeepSeek</span></h2>
+      <h2>③ 文章生成 <span class="tag">AI 模型</span></h2>
       <p class="hint">输入选题和目标关键词，AI 按 SEO 结构生成英文文章草稿。生成后请务必人工核查事实与数据。</p>
       <label>选题标题<input id="gen-topic" placeholder="e.g. How to Choose a Swimwear Manufacturer for Small Brands"></label>
       <label>目标关键词<input id="gen-keyword" placeholder="e.g. swimwear manufacturer low MOQ"></label>
@@ -139,10 +139,29 @@
       <h3>Serper.dev（Google SERP）</h3>
       <label>Serper API Key<input id="cfg-serper" type="password" placeholder="用于 ① 数据采集"></label>
 
-      <h3>DeepSeek（AI 生成）</h3>
-      <label>DeepSeek API Key<input id="cfg-deepseek" type="password" placeholder="用于 ③ 文章生成"></label>
-      <label>Base URL<input id="cfg-ds-base" placeholder="https://api.deepseek.com"></label>
-      <label>Model<input id="cfg-ds-model" placeholder="deepseek-chat"></label>
+      <h3>AI 模型（③ 文章生成）</h3>
+      <label>模型服务商
+        <select id="cfg-provider">
+          <option value="deepseek">DeepSeek（deepseek-chat）</option>
+          <option value="u2-flash">云知声 U2-Flash</option>
+          <option value="spark-x2.6">讯飞星火 Spark X2.6</option>
+          <option value="custom">自定义（手动填写接口地址）</option>
+        </select>
+      </label>
+      <label class="key-field" data-provider="deepseek">DeepSeek API Key
+        <input id="cfg-key-deepseek" type="password" placeholder="platform.deepseek.com 获取"></label>
+      <label class="key-field" data-provider="u2-flash">U2-Flash API Key
+        <input id="cfg-key-u2-flash" type="password" placeholder="云知声 MaaS 平台获取"></label>
+      <label class="key-field" data-provider="spark-x2.6">星火 X2.6 API Key
+        <input id="cfg-key-spark-x2.6" type="password" placeholder="讯飞星辰 MaaS 平台获取"></label>
+      <label>Base URL<input id="cfg-ds-base" placeholder="选择上方模型后自动填入"></label>
+      <label>Model<input id="cfg-ds-model" placeholder="选择上方模型后自动填入"></label>
+      <p class="hint" id="cfg-ai-hint">选择模型服务商会自动填入接口地址，可自行修改。</p>
+      <div class="row">
+        <button id="btn-import-models" type="button">从 models.json 导入密钥</button>
+        <button id="btn-test-ai" type="button">测试连接</button>
+        <span class="hint">密钥可直接从 <code>~/.workbuddy/models.json</code> 读取</span>
+      </div>
 
       <h3>WordPress</h3>
       <label>站点 URL<input id="cfg-wp-url" placeholder="https://fitfeverwear.com"></label>

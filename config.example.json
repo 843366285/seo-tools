@@ -1,6 +1,9 @@
 {
   "serper_api_key": "",
+  "ai_provider": "deepseek",
   "deepseek_api_key": "",
+  "u2_flash_api_key": "",
+  "spark_x26_api_key": "",
   "deepseek_base_url": "https://api.deepseek.com",
   "deepseek_model": "deepseek-chat",
   "wp_url": "https://fitfeverwear.com",

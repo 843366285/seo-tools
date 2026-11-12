@@ -26,6 +26,62 @@ SCORE_COLS = [
 ]
 
 
+# ---------- AI 模型服务商 ----------
+# 均为 OpenAI 兼容的 {base_url}/chat/completions 接口，Bearer 认证。
+# key 指向 config.json 中存放该服务商 API Key 的字段名。
+PROVIDERS = {
+    "deepseek": {
+        "name": "DeepSeek",
+        "base_url": "https://api.deepseek.com",
+        "model": "deepseek-chat",
+        "key": "deepseek_api_key",
+        "doc": "https://platform.deepseek.com/",
+    },
+    "u2-flash": {
+        "name": "云知声 U2-Flash",
+        "base_url": "https://maas-api.unisound.com/v1",
+        "model": "u2-flash",
+        "key": "u2_flash_api_key",
+        "doc": "https://maas.unisound.com/",
+    },
+    "spark-x2.6": {
+        "name": "讯飞星火 Spark X2.6",
+        "base_url": "https://maas-api.cn-huabei-1.xf-yun.com/v2",
+        "model": "spark-x2.6",
+        "key": "spark_x26_api_key",
+        "doc": "https://maas.xfyun.cn/modelSquare",
+    },
+    "custom": {
+        "name": "自定义",
+        "base_url": "",
+        "model": "",
+        "key": "deepseek_api_key",
+        "doc": "",
+    },
+}
+
+DEFAULT_PROVIDER = "deepseek"
+
+
+def resolve_ai_config(cfg):
+    """按 ai_provider 解析实际调用的 key / base_url / model。
+
+    cfg 中显式填写的 deepseek_base_url / deepseek_model 优先于预设，
+    方便用户用自建网关或同名模型的自定义部署。
+    """
+    provider = cfg.get("ai_provider") or DEFAULT_PROVIDER
+    preset = PROVIDERS.get(provider)
+    if preset is None:
+        provider, preset = DEFAULT_PROVIDER, PROVIDERS[DEFAULT_PROVIDER]
+    return {
+        "provider": provider,
+        "name": preset["name"],
+        "api_key": cfg.get(preset["key"]) or cfg.get("deepseek_api_key") or "",
+        "base_url": cfg.get("deepseek_base_url") or preset["base_url"],
+        "model": cfg.get("deepseek_model") or preset["model"],
+    }
+
+
 # ---------- SERP ----------
 
 def serp_search(query, api_key, gl="us", hl="en", num=20):
