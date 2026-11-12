@@ -78,12 +78,14 @@
     <div class="card">
       <h2>③ 文章生成 <span class="tag">AI 模型</span></h2>
       <p class="hint">输入选题和目标关键词，AI 按 SEO 结构生成英文文章草稿。生成后请务必人工核查事实与数据。</p>
+      <div id="skill-status" class="skill-status"><span class="dot"></span>标准加载中…</div>
       <label>选题标题<input id="gen-topic" placeholder="e.g. How to Choose a Swimwear Manufacturer for Small Brands"></label>
       <label>目标关键词<input id="gen-keyword" placeholder="e.g. swimwear manufacturer low MOQ"></label>
       <label>产品信息（可选）<textarea id="gen-product" rows="2" placeholder="fitfeverwear swimwear/activewear products"></textarea></label>
       <label>People Also Ask（每行一个）<textarea id="gen-paa" rows="4" placeholder="what is the minimum order quantity for swimwear&#10;how long does swimwear production take"></textarea></label>
       <div class="row">
         <button id="btn-generate" class="primary">生成文章</button>
+        <button id="btn-skill-preview" type="button">预览标准</button>
         <span id="gen-file" class="filelink"></span>
       </div>
       <div id="generate-result" class="result"><pre id="gen-output"></pre></div>

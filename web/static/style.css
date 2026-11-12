@@ -70,6 +70,27 @@ body {
 .status.ok .dot { background: #4ade80; }
 .status.err .dot { background: #f87171; }
 
+/* ③ 面板「标准已加载」状态条 */
+.skill-status {
+  display: inline-flex; align-items: center; gap: 6px;
+  background: #f1f5f9; color: #475569;
+  padding: 6px 12px; border-radius: 6px;
+  font-size: 12px; margin-bottom: 12px;
+}
+.skill-status .dot { background: #fbbf24; }
+.skill-status.ok { background: #ecfdf5; color: #047857; }
+.skill-status.ok .dot { background: #4ade80; }
+.skill-status.err { background: #fef2f2; color: #b91c1c; }
+.skill-status.err .dot { background: #f87171; }
+
+/* 弹窗里的标准说明书预览 */
+.modal-body .skill-md { max-height: 56vh; overflow: auto; }
+.modal-body .skill-md pre {
+  white-space: pre-wrap; word-break: break-word;
+  font-family: ui-monospace, Consolas, "Courier New", monospace;
+  font-size: 12px; line-height: 1.7; color: #334155; margin: 0;
+}
+
 /* 标签页 */
 .tabs {
   background: #fff;

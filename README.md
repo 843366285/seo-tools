@@ -94,8 +94,7 @@ fitfeverwear-seo-tool/
 │   ├── 04_wp_publisher.py
 │   └── 05_gsc_checker.py
 ├── templates/
-│   ├── fitfeverwear-seo-content-SKILL.md   # 标准说明书（核心资产）
-│   └── article-prompt-template.md          # 文章生成 prompt 模板
+│   └── fitfeverwear-seo-content-SKILL.md   # 标准说明书（唯一事实来源）
 └── data/                          # 输出目录（自动生成）
 ```
 
@@ -140,7 +139,7 @@ fitfeverwear-seo-tool/
 - **数据源**：默认 Serper.dev（免费额度足够验证），可换 SerpApi
 - **AI**：默认 DeepSeek（便宜），可在配置页下拉切换 u2-flash / spark-x2.6 / 任意 OpenAI 兼容 API
 - **发布**：默认 WordPress REST API；若站点不是 WordPress，需调整
-- **标准**：`templates/fitfeverwear-seo-content-SKILL.md` 是核心资产，每次生成内容都按它来
+- **标准**：`templates/fitfeverwear-seo-content-SKILL.md` 是唯一事实来源。③ 生成时后端实时读取其中的 `## Operating principles`（写作原则，注入 system prompt）与 `### Step 3 — Article generation`（文章结构，注入 user prompt）；改文件即改生成行为，无需改代码。文件缺失或标题不匹配时回落到 `core.py` 里的 `DEFAULT_PRINCIPLES` / `DEFAULT_STRUCTURE`，③ 面板顶部的状态条会显示「标准已加载 vX.X」或「标准未接上」。③ 面板的「预览标准」可查看当前生效的完整文件。
 - **安全**：API Key 仅保存在本机 `config.json`，不上传，且已被 `.gitignore` 忽略
 
 ## ⚠️ 前置条件

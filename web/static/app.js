@@ -187,6 +187,48 @@ $("cfg-provider").addEventListener("change", () => {
   syncProviderUI($("cfg-provider").value, { force: true });
 });
 
+// ---------- ③ 标准说明书（SKILL.md）状态与预览 ----------
+let SKILL_CONTENT = "";
+
+async function loadSkillStatus() {
+  const el = $("skill-status");
+  if (!el) return;
+  el.classList.remove("ok", "err");
+  try {
+    const r = await api("/api/skill");
+    SKILL_CONTENT = r.content || "";
+    if (r.ok && r.loaded) {
+      el.classList.add("ok");
+      el.innerHTML =
+        `<span class="dot"></span>标准已加载：${escapeHtml(r.path)} ${escapeHtml(r.version)}`;
+    } else {
+      el.classList.add("err");
+      el.innerHTML =
+        `<span class="dot"></span>标准未接上：${escapeHtml(r.error || "读不到标准文件")}`;
+    }
+  } catch (e) {
+    el.classList.add("err");
+    el.innerHTML = `<span class="dot"></span>标准状态查询失败：${escapeHtml(e.message)}`;
+  }
+}
+
+$("btn-skill-preview").addEventListener("click", () => {
+  if (!SKILL_CONTENT) {
+    showModal(
+      "标准说明书",
+      `<p>尚未读到标准内容，请确认 templates/fitfeverwear-seo-content-SKILL.md 是否存在。</p>`,
+      false
+    );
+    return;
+  }
+  showModal(
+    "标准说明书（SKILL.md）",
+    `<div class="skill-md"><pre>${escapeHtml(SKILL_CONTENT)}</pre></div>`,
+    false,
+    { okLabel: "关闭", cancelLabel: null }
+  );
+});
+
 function collectConfigBody() {
   return {
     serper_api_key: $("cfg-serper").value.trim(),
@@ -559,3 +601,4 @@ document.addEventListener("keydown", (e) => {
 // ---------- 初始化 ----------
 checkConfig();
 loadConfig();
+loadSkillStatus();

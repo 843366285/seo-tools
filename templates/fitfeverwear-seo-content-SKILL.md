@@ -5,6 +5,10 @@ description: Research and produce SEO/GEO content for fitfeverwear, a US-market 
 
 # fitfeverwear SEO Content Skill
 
+> **本文件是工具的唯一标准来源**：③ 文章生成时会实时读取下面的
+> `Operating principles` 与 `Step 3 — Article generation` 两节，作为提示词的一部分。
+> 改这里 = 改工具行为，不需要动代码。
+
 ## Purpose
 
 Produce English content for the US market that ranks on Google and drives qualified traffic and leads for fitfeverwear.
@@ -31,7 +35,7 @@ Produce English content for the US market that ranks on Google and drives qualif
 ### Step 1 — Data collection
 
 - Input: seed keyword / product
-- Google dorks to use:
+- Google dorks to use（由工具按 `--mode dorks` 自动展开）:
   - `"{keyword}"` (base)
   - `intitle:"{keyword}"`
   - `inurl:"{keyword}"`
@@ -40,7 +44,7 @@ Produce English content for the US market that ranks on Google and drives qualif
   - `"how to {keyword}"` / `"best {keyword}"` / `"{keyword} vs"`
   - `related:{competitor.com}`
 - Tool: `scripts/01_serp_collector.py`
-- Output: `data/serp_raw.xlsx` (organic results + PAA)
+- Output: `data/serp_raw.xlsx`（含 organic / PAA，以及 `source_channel` 标记来源通道）
 
 ### Step 2 — Topic scoring
 
@@ -59,21 +63,41 @@ Produce English content for the US market that ranks on Google and drives qualif
 ### Step 3 — Article generation
 
 - Tool: `scripts/03_article_generator.py`
-- Structure:
-  - Title (contains keyword, ≤60 chars)
-  - Introduction (≤100 words, hook + promise)
-  - 3–4 H2 sections (definition + steps/list/comparison)
-  - FAQ (3–5 Q&A from PAA, concise answers)
-  - Conclusion + CTA
 - Length: 1200–1800 words
 - Internal link placeholders: `[link to product page]`
 
+**写作框架（三者结合：关键词 + 真实用户声音 + 产品）**
+
+1. **开场（≤100 词）**：用数据或直接引用一条真实用户评论切入，禁止空泛定义。
+2. **第 1 屏**：必须出现至少 1 条真实评论原句，并标注来源平台（Reddit / Quora / 什么值得买 / Mobile01 等）。
+3. **第 2–4 节（H2）**：只讲读者的痛点、成因、判断标准；**这一部分不允许出现产品名**。
+4. **第 5 节**：才允许引出 fitfeverwear，回答「我们如何解决第 2–4 节提出的问题」。
+5. **FAQ**：问句必须使用 People Also Ask 原文，不得改写；答案 2–4 句。
+6. **可信度段落**：给出可核查的流程 / 标准 / 事实，不编造数字。
+7. **结尾 CTA**：指向真实联系或询盘页面。
+
+**禁止**
+
+- 关键词堆砌、同义反复、无信息量的填充段落
+- "In today's fast-paced world" 式空泛开头
+- 未经证实的 MOQ、价格、认证、交期
+
 ### Step 4 — Human review (人工负责)
 
-- Check facts: MOQ, price, certifications, lead times
-- Add 1–2 sentences of real industry experience
-- Confirm CTA points to a real contact page
-- Never publish unchecked AI output
+生成后逐项确认（工具的「人工核查清单」与此一致）：
+
+- [ ] 标题含目标关键词，≤60 字符
+- [ ] 开场 100 词内有真实评论原句与来源
+- [ ] 第 2–4 节未出现产品名
+- [ ] 没有编造价格、MOQ、认证、交期
+- [ ] FAQ 来自真实 PAA，不是 AI 编的
+- [ ] 有内部链接占位符
+- [ ] CTA 指向真实联系页面
+- [ ] 关键词自然，无堆砌
+- [ ] 字数 1200–1800
+- [ ] 补充 1–2 句真实行业经验
+
+Never publish unchecked AI output.
 
 ### Step 5 — Publish
 
@@ -83,13 +107,9 @@ Produce English content for the US market that ranks on Google and drives qualif
 
 ### Step 6 — Verify
 
-- Tool: `scripts/05_gsc_checker.py` (URL inspection)
-- Track in a spreadsheet:
-  - Indexed? (Yes/No)
-  - Rank for target keyword
-  - Impressions / Clicks (Search Console)
-  - Leads (inquiries)
-- Review results weekly; feed back into topic scoring.
+- Tool: `scripts/05_gsc_checker.py`（URL inspection，批量/定时由 ⑤ 面板触发）
+- 每篇发布后 **7 天、14 天** 各查一次，结果回填到 Output schema 表
+- Review results weekly; **feed back into topic scoring**（无转化的选题降级，有排名的选题加同集群选题）
 
 ## Output schema
 
@@ -114,4 +134,5 @@ Produce English content for the US market that ranks on Google and drives qualif
 
 ## Version
 
+- v0.2 — 2026-11-12 写作框架升级为「关键词 + 真实评论 + 产品」三者结合；本文件改为工具运行时读取
 - v0.1 — 2026-11-11 初版，待确认业务细节后完善

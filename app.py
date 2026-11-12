@@ -173,6 +173,32 @@ def update_config():
     return jsonify({"ok": True})
 
 
+# ---------- 标准说明书 ----------
+
+@app.route("/api/skill", methods=["GET"])
+def skill():
+    """返回 SKILL.md 内容与加载状态，供 ③ 面板确认「标准已接上」"""
+    try:
+        content = core.SKILL_PATH.read_text(encoding="utf-8")
+    except OSError:
+        return jsonify({
+            "ok": False,
+            "loaded": False,
+            "path": "templates/fitfeverwear-seo-content-SKILL.md",
+            "version": "",
+            "content": "",
+            "error": f"读不到标准文件：{core.SKILL_PATH}",
+        })
+    _, structure = core.load_skill_prompts()
+    return jsonify({
+        "ok": True,
+        "loaded": bool(structure),
+        "path": "templates/fitfeverwear-seo-content-SKILL.md",
+        "version": core.skill_version(content),
+        "content": content,
+    })
+
+
 # ---------- AI 连通性测试 ----------
 
 @app.route("/api/test-ai", methods=["POST"])

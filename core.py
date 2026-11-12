@@ -15,6 +15,11 @@ from openpyxl.utils import get_column_letter
 
 SERPER_URL = "https://google.serper.dev/search"
 
+# 标准说明书（唯一事实来源）：③ 生成时的写作原则与文章结构都从这里读。
+# 改这个文件即改工具行为；文件缺失时回落到下方 DEFAULT_* 常量。
+BASE_DIR = Path(__file__).resolve().parent
+SKILL_PATH = BASE_DIR / "templates" / "fitfeverwear-seo-content-SKILL.md"
+
 SCORE_COLS = [
     ("受众相关", 0.20),
     ("痛点强度", 0.20),
@@ -253,9 +258,78 @@ Rules:
 4. Write in a helpful, expert tone.
 5. Output Markdown only, no explanations."""
 
+# SKILL.md 缺失时的兜底内容，与 SKILL.md 当前文本保持一致：
+# 万一文件被删/改名，③ 仍能按同一套标准工作。
+DEFAULT_PRINCIPLES = """1. Never fabricate prices, MOQ, certifications, lead times, or production claims.
+2. Use real SERP data (Serper.dev / Search Console) — never invent volumes or rankings.
+3. Target questions the US audience actually searches (PAA, Reddit, Quora, competitors).
+4. Write helpful, expert content — no keyword stuffing.
+5. Every article must have: keyword in title, FAQ, internal link, CTA.
+6. Verify indexing and rankings after publishing; record results."""
 
-def generate_article(topic, keyword, api_key, base_url="https://api.deepseek.com",
-                     model="deepseek-chat", paa_list=None, product_info=None):
+DEFAULT_STRUCTURE = """- Title (contains keyword, ≤60 chars)
+- Introduction (≤100 words, hook + promise)
+- 3–4 H2 sections (definition + steps/list/comparison)
+- FAQ (3–5 Q&A from PAA, concise answers)
+- Conclusion + CTA"""
+
+
+def _extract_md_section(text, heading, stop_headings):
+    """抽取 markdown 中某个标题下的正文，遇到 stop_headings 中任一标题即停。
+
+    标题必须整行精确匹配；抽不到返回空串，由调用方回落到 DEFAULT_*。
+    """
+    lines = text.splitlines()
+    start = next((i for i, line in enumerate(lines) if line.strip() == heading), None)
+    if start is None:
+        return ""
+    out = []
+    for line in lines[start + 1:]:
+        stripped = line.strip()
+        if stripped.startswith("#") and any(stripped.startswith(h) for h in stop_headings):
+            break
+        out.append(line)
+    return "\n".join(out).strip()
+
+
+def load_skill_prompts():
+    """从 SKILL.md 读取「写作原则」与「文章结构」，作为 ③ 生成时的标准。
+
+    SKILL.md 是唯一事实来源：改它即改工具行为。
+    返回 (principles, structure)；文件缺失或标题变动时为 ("", "")。
+    """
+    try:
+        text = SKILL_PATH.read_text(encoding="utf-8")
+    except OSError:
+        return "", ""
+    principles = _extract_md_section(text, "## Operating principles", ["## Workflow"])
+    structure = _extract_md_section(
+        text, "### Step 3 — Article generation", ["### Step 4", "## Output schema"]
+    )
+    return principles, structure
+
+
+def skill_version(text=None):
+    """从 SKILL.md 末尾解析版本号（形如 `- v0.2 — 2026-11-12 ...`）"""
+    if text is None:
+        try:
+            text = SKILL_PATH.read_text(encoding="utf-8")
+        except OSError:
+            return ""
+    match = re.search(r"^-\s*(v[\d.]+)\s*[—-]", text, flags=re.M)
+    return match.group(1) if match else ""
+
+
+def generate_article(topic, keyword, api_key, base_url=None, model=None,
+                     paa_list=None, product_info=None):
+    principles, structure = load_skill_prompts()
+    system_prompt = SYSTEM_PROMPT
+    if principles:
+        system_prompt += (
+            "\n\n# Operating principles (from fitfeverwear-seo-content-SKILL.md)\n"
+            + principles
+        )
+
     paa_text = "\n".join(f"- {q}" for q in (paa_list or [])) or "None"
     product_text = product_info or "fitfeverwear swimwear/activewear products"
 
@@ -268,17 +342,14 @@ Product/service: {product_text}
 People Also Ask (use these as FAQ):
 {paa_text}
 
-Required structure:
-# Title (contains keyword, max 60 chars)
-## Introduction (max 100 words, hook + promise)
-## Section 1: core question 1 (definition + steps/list/comparison)
-## Section 2: core question 2
-## Section 3: core question 3
-## FAQ (3-5 Q&A from the PAA list above, concise answers)
-## Conclusion + CTA (guide reader to contact/quote)
+# Required structure
+{structure or DEFAULT_STRUCTURE}
 
 Include internal link placeholders like [link to product page] where relevant.
 Output Markdown only, no explanations."""
+
+    base_url = base_url or PROVIDERS[DEFAULT_PROVIDER]["base_url"]
+    model = model or PROVIDERS[DEFAULT_PROVIDER]["model"]
 
     resp = requests.post(
         f"{base_url}/chat/completions",
@@ -286,7 +357,7 @@ Output Markdown only, no explanations."""
         json={
             "model": model,
             "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
             ],
             "temperature": 0.7,
