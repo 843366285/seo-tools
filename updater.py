@@ -194,7 +194,7 @@ def _spawn_and_exit():
     else:
         # 打包成 exe 的情况
         cmd = [exe] + argv[1:]
-    try:
-        subprocess.Popen(cmd, close_fds=True)
-    finally:
-        os._exit(0)
+    # 只有新进程确实拉起成功才退出旧进程；否则保留旧进程继续提供服务，
+    # 避免出现「新的没起来、旧的也没了」的真空状态。
+    subprocess.Popen(cmd, close_fds=True)
+    os._exit(0)

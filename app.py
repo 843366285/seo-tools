@@ -226,6 +226,12 @@ def test_ai():
 
 # ---------- 在线更新 ----------
 
+@app.route("/api/health", methods=["GET"])
+def health():
+    """轻量探针：返回当前运行中的版本号，供更新后轮询确认新代码已生效"""
+    return jsonify({"ok": True, "version": updater.local_version()})
+
+
 @app.route("/api/update", methods=["GET"])
 def update_check():
     """检查远端是否有新版本（只读，不改动本地文件）"""

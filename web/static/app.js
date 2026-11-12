@@ -477,7 +477,8 @@ async function waitAndReload(timeoutMs = 90000) {
   while (Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, 1500));
     try {
-      await api("/api/config");
+      // 用轻量探针：只要新进程起来并返回版本号，就说明新代码已接管
+      await api("/api/health");
       location.reload();
       return;
     } catch (e) { /* 服务还没起来，继续等 */ }
