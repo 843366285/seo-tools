@@ -4,12 +4,16 @@
 打开 Excel 填写 D–J 列（1–5 分），K/L 列自动计算加权得分和优先级。
 """
 import argparse
+import sys
 from pathlib import Path
 
 import pandas as pd
 from openpyxl import load_workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
+
+sys.path.insert(0, str(Path(__file__).parent.parent))
+import core  # noqa: E402
 
 SCORE_COLS = [
     ("受众相关", 0.20),
@@ -54,6 +58,8 @@ def main():
         topics.insert(start_col + i, name, None)
     topics["加权得分"] = None
     topics["优先级"] = None
+    for name in core.TRACKING_COLS:
+        topics[name] = None
     topics["备注"] = None
 
     out = Path(args.output)
@@ -89,10 +95,16 @@ def main():
     ws.column_dimensions["A"].width = 8
     ws.column_dimensions["B"].width = 50
     ws.column_dimensions["C"].width = 30
+    for i, _name in enumerate(core.TRACKING_COLS):
+        ws.column_dimensions[get_column_letter(band_col + 1 + i)].width = 14
 
     wb.save(out)
     print(f"已生成评分表 → {out}")
-    print("请打开 Excel 填写 D–J 列评分（1–5），K 列加权得分和 L 列优先级自动计算")
+    print(
+        "请打开 Excel 填写 D–J 列评分（1–5），K 列加权得分和 L 列优先级自动计算；"
+        f"{get_column_letter(band_col + 1)}–{get_column_letter(band_col + len(core.TRACKING_COLS))} 列"
+        "为 Step 6 回填列（发布后 7/14 天填）"
+    )
 
 
 if __name__ == "__main__":

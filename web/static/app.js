@@ -295,6 +295,58 @@ $("btn-test-ai").addEventListener("click", async () => {
 });
 
 // ---------- ① 数据采集 ----------
+function collectPayload(dryRun) {
+  const custom = $("collect-queries").value.trim();
+  const payload = {
+    queries: custom,
+    gl: $("collect-gl").value.trim() || "us",
+    hl: $("collect-hl").value.trim() || "en",
+    dry_run: dryRun,
+  };
+  // 自定义检索式优先；没有才用种子词 + 模式展开
+  if (!custom) {
+    payload.seed = $("collect-seed").value.trim();
+    payload.mode = $("collect-mode").value;
+    payload.competitor = $("collect-competitor").value.trim();
+  }
+  return payload;
+}
+
+function renderCollectPlan(expanded) {
+  const plan = $("collect-plan");
+  if (!expanded || !expanded.length) {
+    plan.innerHTML = "";
+    return;
+  }
+  let html = `<p class="hint">将发起 ${expanded.length} 条检索式（消耗 Serper ${expanded.length} 次调用）：</p>`;
+  html += `<table class="mini"><tr><th>通道</th><th>检索式</th></tr>`;
+  for (const item of expanded) {
+    html += `<tr><td>${escapeHtml(item.channel)}</td><td><code>${escapeHtml(item.query)}</code></td></tr>`;
+  }
+  plan.innerHTML = html + "</table>";
+}
+
+$("collect-mode").addEventListener("change", () => {
+  const deep = $("collect-mode").value === "deep";
+  $("collect-competitor-wrap").classList.toggle("hidden", !deep);
+});
+
+$("btn-collect-preview").addEventListener("click", async () => {
+  const btn = $("btn-collect-preview");
+  const result = $("collect-result");
+  btn.disabled = true;
+  result.innerHTML = "";
+  try {
+    const data = await post("/api/collect", collectPayload(true));
+    renderCollectPlan(data.expanded);
+    result.innerHTML = `<p class="msg-ok">✓ 已展开 ${data.queries} 条检索式（dry-run，未调用 API）</p>`;
+  } catch (e) {
+    result.innerHTML = `<p class="msg-err">✗ ${e.message}</p>`;
+  } finally {
+    btn.disabled = false;
+  }
+});
+
 $("btn-collect").addEventListener("click", async () => {
   const btn = $("btn-collect");
   const result = $("collect-result");
@@ -302,16 +354,13 @@ $("btn-collect").addEventListener("click", async () => {
   btn.textContent = "采集中…";
   result.innerHTML = "";
   try {
-    const data = await post("/api/collect", {
-      queries: $("collect-queries").value,
-      gl: $("collect-gl").value.trim() || "us",
-      hl: $("collect-hl").value.trim() || "en",
-    });
+    const data = await post("/api/collect", collectPayload(false));
+    renderCollectPlan(data.expanded);
     let html = `<p class="msg-ok">✓ 采集完成：${data.queries} 个关键词，共 ${data.rows} 条结果 → ${data.file}</p>`;
     if (data.preview && data.preview.length) {
-      html += "<table><tr><th>类型</th><th>位置</th><th>标题</th><th>关键词</th></tr>";
+      html += "<table><tr><th>通道</th><th>类型</th><th>位置</th><th>标题</th><th>检索式</th></tr>";
       for (const r of data.preview) {
-        html += `<tr><td>${r.type}</td><td>${r.position ?? "-"}</td><td>${escapeHtml(r.title)}</td><td>${escapeHtml(r.query)}</td></tr>`;
+        html += `<tr><td>${escapeHtml(r.channel || "")}</td><td>${r.type}</td><td>${r.position ?? "-"}</td><td>${escapeHtml(r.title)}</td><td>${escapeHtml(r.query)}</td></tr>`;
       }
       html += "</table>";
     }

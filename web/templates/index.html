@@ -38,15 +38,44 @@
   <section id="tab-collect" class="panel active">
     <div class="card">
       <h2>① 数据采集 <span class="tag">Serper.dev</span></h2>
-      <p class="hint">每行输入一个关键词。工具会抓取 Google 自然结果 + People Also Ask 问题，导出为 Excel。</p>
-      <textarea id="collect-queries" rows="8"
-        placeholder="swimwear manufacturer low MOQ&#10;how to start a swimwear brand&#10;swimwear tech pack template&#10;swimsuit fabric guide nylon spandex"></textarea>
+      <p class="hint">输入种子关键词，按检索模式展开成 Google 检索式（dorks），抓取自然结果 + People Also Ask，导出 Excel。<b>一条检索式 = 一次 Serper 调用</b>（免费额度 2500 次）。</p>
+      <label>种子关键词<input id="collect-seed" placeholder="swimwear manufacturer low MOQ"></label>
+      <div class="row">
+        <label class="grow">检索模式
+          <select id="collect-mode">
+            <option value="plain">基础（仅原词，1 次调用）</option>
+            <option value="standard" selected>标准（标题 + URL + Reddit/Quora，5 次调用）</option>
+            <option value="deep">深度（+ 提问/购买/对比 + 竞品，9 次调用）</option>
+          </select>
+        </label>
+        <label class="grow hidden" id="collect-competitor-wrap">竞品域名
+          <input id="collect-competitor" placeholder="competitor.com">
+        </label>
+      </div>
+      <label>自定义检索式（可选，每行一条；填写后忽略种子与模式）
+        <textarea id="collect-queries" rows="4"
+          placeholder="swimwear manufacturer low MOQ&#10;intitle:&quot;swimwear manufacturer&quot;&#10;&quot;swimwear manufacturer&quot; site:reddit.com"></textarea>
+      </label>
       <div class="row">
         <label>市场 gl <input id="collect-gl" value="us"></label>
         <label>语言 hl <input id="collect-hl" value="en"></label>
+        <button id="btn-collect-preview" type="button">展开检索式</button>
         <button id="btn-collect" class="primary">开始采集</button>
       </div>
+      <div id="collect-plan" class="result"></div>
       <div id="collect-result" class="result"></div>
+      <h3>检索式速查</h3>
+      <table class="mini">
+        <tr><th>写法</th><th>作用</th><th>通道名</th></tr>
+        <tr><td><code>intitle:"kw"</code></td><td>只找标题含该词的页面</td><td>标题含词</td></tr>
+        <tr><td><code>inurl:"kw"</code></td><td>只找 URL 含该词的页面</td><td>URL 含词</td></tr>
+        <tr><td><code>"kw" site:reddit.com</code></td><td>Reddit 真实用户讨论（写作素材）</td><td>Reddit 讨论</td></tr>
+        <tr><td><code>"kw" site:quora.com</code></td><td>Quora 真实提问</td><td>Quora 讨论</td></tr>
+        <tr><td><code>"how to kw"</code></td><td>信息型提问，适合找选题</td><td>信息型提问</td></tr>
+        <tr><td><code>"best kw"</code></td><td>购买意图，商业价值高</td><td>购买意图</td></tr>
+        <tr><td><code>"kw vs"</code></td><td>对比类内容，容易做差异化</td><td>对比检索</td></tr>
+        <tr><td><code>related:competitor.com</code></td><td>发现竞品的同类页面</td><td>竞品发现</td></tr>
+      </table>
     </div>
   </section>
 
@@ -54,7 +83,7 @@
   <section id="tab-scoring" class="panel">
     <div class="card">
       <h2>② 选题评分 <span class="tag">Excel 模板</span></h2>
-      <p class="hint">基于「数据采集」导出的原始数据，自动生成带评分公式的 Excel。打开填写 1–5 分后，加权得分和优先级自动计算。</p>
+      <p class="hint">基于「数据采集」导出的原始数据，自动生成带评分公式的 Excel。打开填写 1–5 分后，加权得分和优先级自动计算。表格右侧另留了 <b>Step 6 回填列</b>（已发布URL / 收录? / 排名 / 展示次数 / 点击次数 / 询盘数），发布后第 7、14 天填写，用于把效果反馈回选题评分。</p>
       <div class="row">
         <button id="btn-scoring" class="primary">生成评分表</button>
         <span id="scoring-file" class="filelink"></span>

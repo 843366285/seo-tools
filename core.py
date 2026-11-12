@@ -30,6 +30,9 @@ SCORE_COLS = [
     ("差异化", 0.05),
 ]
 
+# Step 6 回 Tracking：发布后 7 天 / 14 天回填，用于把结果反馈回选题评分
+TRACKING_COLS = ["已发布URL", "收录?", "排名", "展示次数", "点击次数", "询盘数"]
+
 
 # ---------- AI 模型服务商 ----------
 # 均为 OpenAI 兼容的 {base_url}/chat/completions 接口，Bearer 认证。
@@ -149,14 +152,89 @@ def serp_search(query, api_key, gl="us", hl="en", num=20):
     return resp.json()
 
 
+# ---------- Google 检索式（dorks） ----------
+# 一条检索式 = 一次 Serper 调用。别默认全量跑，standard 5 条、deep 9 条。
+DORK_MODES = {
+    "plain": "基础（仅原词，1 次调用）",
+    "standard": "标准（标题 + URL + Reddit/Quora，5 次调用）",
+    "deep": "深度（+ 提问/购买/对比 + 竞品，9 次调用）",
+}
+
+
+def build_dork_queries(seed, mode="standard", competitor=None):
+    """把一个种子关键词展开成一组 Google 检索式（dorks）。
+
+    mode:
+      plain    —— 只用原始关键词（等价于从前的行为）
+      standard —— 标题含词 / URL 含词 / Reddit / Quora 真实讨论
+      deep     —— standard + how to / best / vs + related:竞品（需 competitor）
+    返回按出现顺序去重的字符串列表。
+    """
+    seed = (seed or "").strip().strip('"')
+    if not seed:
+        return []
+
+    standard = [
+        f'intitle:"{seed}"',
+        f'inurl:"{seed}"',
+        f'"{seed}" site:reddit.com',
+        f'"{seed}" site:quora.com',
+    ]
+    deep = [
+        f'"how to {seed}"',
+        f'"best {seed}"',
+        f'"{seed} vs"',
+    ]
+    if competitor:
+        deep.append(f"related:{(competitor or '').strip()}")
+
+    if mode == "plain":
+        queries = [seed]
+    elif mode == "deep":
+        queries = [seed] + standard + deep
+    else:
+        queries = [seed] + standard
+
+    seen, out = set(), []
+    for item in queries:
+        item = item.strip()
+        if item and item.lower() not in seen:
+            seen.add(item.lower())
+            out.append(item)
+    return out
+
+
+def describe_query(query):
+    """给一条检索式标一个中文「通道」名，便于看出数据来自哪条检索式。"""
+    s = (query or "").strip()
+    if s.startswith("related:"):
+        return "竞品发现"
+    if s.startswith("intitle:"):
+        return "标题含词"
+    if s.startswith("inurl:"):
+        return "URL 含词"
+    if "site:reddit.com" in s:
+        return "Reddit 讨论"
+    if "site:quora.com" in s:
+        return "Quora 讨论"
+    if s.startswith('"how to '):
+        return "信息型提问"
+    if s.startswith('"best '):
+        return "购买意图"
+    if " vs" in s:
+        return "对比检索"
+    return "基础检索"
+
+
 def serp_collect(queries, api_key, gl="us", hl="en"):
-    """批量采集 SERP，返回 DataFrame"""
+    """批量采集 SERP，返回 DataFrame（含 channel 列标明检索式通道）"""
     rows = []
     for q in queries:
         data = serp_search(q, api_key, gl=gl, hl=hl)
         for r in data.get("organic", []):
             rows.append({
                 "query": q,
+                "channel": describe_query(q),
                 "type": "organic",
                 "position": r.get("position"),
                 "title": r.get("title", ""),
@@ -166,6 +244,7 @@ def serp_collect(queries, api_key, gl="us", hl="en"):
         for paa in data.get("peopleAlsoAsk", []):
             rows.append({
                 "query": q,
+                "channel": describe_query(q),
                 "type": "PAA",
                 "position": None,
                 "title": paa.get("question", ""),
@@ -206,6 +285,8 @@ def score_topics(input_path, output_path):
         topics.insert(start_col + i, name, None)
     topics["加权得分"] = None
     topics["优先级"] = None
+    for name in TRACKING_COLS:
+        topics[name] = None
     topics["备注"] = None
 
     output_path = Path(output_path)
@@ -241,6 +322,9 @@ def score_topics(input_path, output_path):
     ws.column_dimensions["A"].width = 8
     ws.column_dimensions["B"].width = 50
     ws.column_dimensions["C"].width = 30
+    # Step 6 回 Tracking 列：发布后回填，不参与加权
+    for i, _name in enumerate(TRACKING_COLS):
+        ws.column_dimensions[get_column_letter(band_col + 1 + i)].width = 14
 
     wb.save(output_path)
     return output_path

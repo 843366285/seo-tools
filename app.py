@@ -281,14 +281,43 @@ def update_apply():
 
 @app.route("/api/collect", methods=["POST"])
 def collect():
+    """① 数据采集。
+
+    输入二选一：
+      - seed + mode (+competitor)：自动展开成 Google 检索式（dorks）
+      - queries：自定义检索式，每行一条（优先于 seed）
+    dry_run=true 时只返回展开后的检索式，不调用 Serper。
+    """
     cfg = load_config()
     data = request.get_json(force=True)
+    mode = data.get("mode", "plain")
+    competitor = (data.get("competitor") or "").strip()
     queries = [q.strip() for q in data.get("queries", "").split("\n") if q.strip()]
+
+    if not queries and data.get("seed"):
+        queries = core.build_dork_queries(data["seed"], mode=mode, competitor=competitor)
     if not queries:
-        return jsonify({"error": "请输入至少一个关键词"}), 400
+        return jsonify({"error": "请输入种子关键词或自定义检索式"}), 400
+
+    expanded = [
+        {"query": q, "channel": core.describe_query(q)} for q in queries
+    ]
+
+    if data.get("dry_run"):
+        return jsonify({
+            "ok": True,
+            "dry_run": True,
+            "queries": len(queries),
+            "cost": len(queries),
+            "expanded": expanded,
+        })
+
     api_key = cfg.get("serper_api_key")
     if not api_key:
-        return jsonify({"error": "请先在「配置」页填写 Serper API Key"}), 400
+        return jsonify({
+            "error": "请先在「配置」页填写 Serper API Key",
+            "need_key": True,
+        }), 400
     try:
         df = core.serp_collect(
             queries, api_key, gl=data.get("gl", "us"), hl=data.get("hl", "en")
@@ -300,6 +329,7 @@ def collect():
             "rows": len(df),
             "queries": len(queries),
             "file": out.name,
+            "expanded": expanded,
             "preview": df.head(20).to_dict("records"),
         })
     except Exception as e:

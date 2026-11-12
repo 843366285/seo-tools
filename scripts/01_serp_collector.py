@@ -2,6 +2,10 @@
 """① SERP 采集器
 采集 Google 搜索结果 + People Also Ask，输出 Excel 原始数据表。
 数据源：Serper.dev（免费 2500 次）
+
+两种输入方式：
+  --seed + --mode   自动把种子关键词展开成 Google 检索式（dorks）
+  --queries         直接给检索式列表（每行/每个参数一条，优先级更高）
 """
 import argparse
 import json
@@ -12,7 +16,10 @@ from pathlib import Path
 import pandas as pd
 import requests
 
-SERPER_URL = "https://google.serper.dev/search"
+sys.path.insert(0, str(Path(__file__).parent.parent))
+import core  # noqa: E402
+
+SERPER_URL = core.SERPER_URL
 
 
 def load_config():
@@ -41,6 +48,7 @@ def collect(queries, api_key, gl="us", hl="en"):
         for r in data.get("organic", []):
             rows.append({
                 "query": q,
+                "channel": core.describe_query(q),
                 "type": "organic",
                 "position": r.get("position"),
                 "title": r.get("title", ""),
@@ -50,6 +58,7 @@ def collect(queries, api_key, gl="us", hl="en"):
         for paa in data.get("peopleAlsoAsk", []):
             rows.append({
                 "query": q,
+                "channel": core.describe_query(q),
                 "type": "PAA",
                 "position": None,
                 "title": paa.get("question", ""),
@@ -62,18 +71,44 @@ def collect(queries, api_key, gl="us", hl="en"):
 
 def main():
     parser = argparse.ArgumentParser(description="SERP 采集器")
-    parser.add_argument("--queries", nargs="+", required=True, help="检索查询列表")
+    parser.add_argument("--queries", nargs="+", help="显式检索式列表（优先于 --seed）")
+    parser.add_argument("--seed", help="种子关键词，按 --mode 展开成 Google 检索式")
+    parser.add_argument(
+        "--mode",
+        choices=["plain", "standard", "deep"],
+        default="standard",
+        help="--seed 的检索式展开模式（默认 standard）",
+    )
+    parser.add_argument("--competitor", help="竞品域名，deep 模式下追加 related: 检索式")
+    parser.add_argument("--dry-run", action="store_true", help="只打印检索式，不调用 API")
     parser.add_argument("--output", default="data/serp_raw.xlsx")
     parser.add_argument("--gl", default="us", help="Google 国家/地区代码")
     parser.add_argument("--hl", default="en", help="Google 语言代码")
     args = parser.parse_args()
+
+    if args.queries:
+        queries = args.queries
+    elif args.seed:
+        queries = core.build_dork_queries(args.seed, mode=args.mode, competitor=args.competitor)
+    else:
+        sys.exit("请用 --seed 或 --queries 指定检索词")
+    if not queries:
+        sys.exit("检索式为空")
+
+    print(f"共 {len(queries)} 条检索式（预计消耗 Serper {len(queries)} 次调用）：")
+    for q in queries:
+        print(f"  [{core.describe_query(q)}] {q}")
+
+    if args.dry_run:
+        print("dry-run：未调用 API")
+        return
 
     cfg = load_config()
     api_key = cfg.get("serper_api_key")
     if not api_key:
         sys.exit("config.json 缺少 serper_api_key，请去 https://serper.dev 注册")
 
-    df = collect(args.queries, api_key, gl=args.gl, hl=args.hl)
+    df = collect(queries, api_key, gl=args.gl, hl=args.hl)
     out = Path(args.output)
     out.parent.mkdir(parents=True, exist_ok=True)
     df.to_excel(out, index=False)

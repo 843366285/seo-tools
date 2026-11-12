@@ -10,16 +10,16 @@
 
 ```
 种子关键词
-   ↓ ① SERP 采集（Google 搜索结果 + People Also Ask）
-原始数据表（Excel）
-   ↓ ② 选题评分（7 维加权）
+   ↓ ① SERP 采集（dorks 展开 → Google 结果 + People Also Ask）
+原始数据表（Excel，含检索式通道列）
+   ↓ ② 选题评分（7 维加权 + Step 6 回填列）
 Top 10 选题
-   ↓ ③ AI 生成文章（按标准模板）
+   ↓ ③ AI 生成文章（按 SKILL.md 标准实时生成）
 文章初稿（Markdown）
    ↓ ④ 人工核查（事实 + 数据 + 合规）
 发布 WordPress
    ↓ ⑤ 查收录 / 排名 / 展示
-效果数据（Search Console）→ 回灌选题
+效果数据（Search Console）→ 回填 ② → 回灌选题
 ```
 
 ## 两种使用方式
@@ -52,11 +52,23 @@ pip install -r requirements.txt
 ### 方式二：命令行（给技术用）
 
 ```bash
-# ① 采集 SERP
+# ① 采集 SERP —— 方式 A：给种子词，自动展开成 Google 检索式（dorks）
+python scripts/01_serp_collector.py \
+  --seed "swimwear manufacturer" --mode standard
+
+# 深度模式：追加 how to / best / vs + 竞品同类页（9 次调用）
+python scripts/01_serp_collector.py \
+  --seed "swimwear manufacturer" --mode deep --competitor "competitor.com"
+
+# 先看看会发起哪些检索式，不消耗额度
+python scripts/01_serp_collector.py \
+  --seed "swimwear manufacturer" --mode deep --competitor "competitor.com" --dry-run
+
+# 方式 B：自己给检索式（每行/每个参数一条，优先于 --seed）
 python scripts/01_serp_collector.py \
   --queries "swimwear manufacturer" "how to start a swimwear brand"
 
-# ② 生成选题评分表（打开 Excel 填 D–J 列，K/L 自动算）
+# ② 生成选题评分表（打开 Excel 填 D–J 列，K/L 自动算；M–R 列为 Step 6 回填列）
 python scripts/02_topic_scorer.py \
   --input data/serp_raw.xlsx --output data/topics_scored.xlsx
 
