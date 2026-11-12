@@ -5,7 +5,7 @@
   "u2_flash_api_key": "",
   "spark_x26_api_key": "",
   "deepseek_base_url": "https://api.deepseek.com",
-  "deepseek_model": "deepseek-chat",
+  "deepseek_model": "deepseek-v4-flash",
   "wp_url": "https://fitfeverwear.com",
   "wp_user": "",
   "wp_app_password": "",

@@ -142,7 +142,7 @@
       <h3>AI 模型（③ 文章生成）</h3>
       <label>模型服务商
         <select id="cfg-provider">
-          <option value="deepseek">DeepSeek（deepseek-chat）</option>
+          <option value="deepseek">DeepSeek（deepseek-v4-flash / v4-pro）</option>
           <option value="u2-flash">云知声 U2-Flash</option>
           <option value="spark-x2.6">讯飞星火 Spark X2.6</option>
           <option value="custom">自定义（手动填写接口地址）</option>
@@ -156,11 +156,10 @@
         <input id="cfg-key-spark-x2.6" type="password" placeholder="讯飞星辰 MaaS 平台获取"></label>
       <label>Base URL<input id="cfg-ds-base" placeholder="选择上方模型后自动填入"></label>
       <label>Model<input id="cfg-ds-model" placeholder="选择上方模型后自动填入"></label>
+      <div id="model-chips" class="chips"></div>
       <p class="hint" id="cfg-ai-hint">选择模型服务商会自动填入接口地址，可自行修改。</p>
       <div class="row">
-        <button id="btn-import-models" type="button">从 models.json 导入密钥</button>
         <button id="btn-test-ai" type="button">测试连接</button>
-        <span class="hint">密钥可直接从 <code>~/.workbuddy/models.json</code> 读取</span>
       </div>
 
       <h3>WordPress</h3>
@@ -184,6 +183,16 @@
 <footer class="footer">
   AI-SEO工具（试运行） · 数据仅存本机 · 生成内容需人工核查
 </footer>
+
+<div id="modal-mask" class="modal-mask">
+  <div class="modal">
+    <h3 id="modal-title"></h3>
+    <div id="modal-body" class="modal-body"></div>
+    <div class="modal-foot">
+      <button id="modal-ok" class="primary">确定</button>
+    </div>
+  </div>
+</div>
 
 <script src="{{ url_for('static', filename='app.js') }}"></script>
 </body>

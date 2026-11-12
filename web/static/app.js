@@ -77,13 +77,44 @@ const KEY_FIELD = {
   custom: "cfg-key-deepseek",
 };
 
-// models.json 里的模型 id → 本工具字段
-const IMPORT_TARGET = {
-  "spark-x2.6": { key: "cfg-key-spark-x2.6", provider: "spark-x2.6", model: "spark-x2.6" },
-  "u2-flash": { key: "cfg-key-u2-flash", provider: "u2-flash", model: "u2-flash" },
-  "deepseek-v4-flash": { key: "cfg-key-deepseek", provider: "deepseek", model: "deepseek-v4-flash" },
-  "deepseek-v4-pro": { key: "cfg-key-deepseek", provider: "deepseek", model: "deepseek-v4-pro" },
+// 部分服务商有多个可选模型，用快捷标签切换（少于 2 个不显示）
+const PROVIDER_MODELS = {
+  deepseek: ["deepseek-v4-flash", "deepseek-v4-pro"],
 };
+
+function renderModelChips(provider) {
+  const box = $("model-chips");
+  const list = PROVIDER_MODELS[provider] || [];
+  const current = $("cfg-ds-model").value.trim();
+  box.innerHTML = "";
+  if (list.length < 2) return;
+  for (const m of list) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = m;
+    b.className = m === current ? "active" : "";
+    b.addEventListener("click", () => {
+      $("cfg-ds-model").value = m;
+      renderModelChips(provider);
+      updateAiHint();
+    });
+    box.appendChild(b);
+  }
+}
+
+function updateAiHint() {
+  const preset = PROVIDER_PRESETS[$("cfg-provider").value];
+  const base = $("cfg-ds-base").value.trim();
+  const model = $("cfg-ds-model").value.trim();
+  const hint = $("cfg-ai-hint");
+  if (!preset) {
+    hint.textContent = "自定义接口：请手动填写 Base URL 与 Model。";
+    return;
+  }
+  hint.textContent = preset.doc
+    ? `将调用 ${base}/chat/completions · 模型 ${model} · 文档 ${preset.doc}`
+    : `将调用 ${base}/chat/completions · 模型 ${model}`;
+}
 
 // 切换服务商：显示对应 Key 输入框，并按预设填充 Base URL / Model
 function syncProviderUI(provider, opts = {}) {
@@ -94,23 +125,19 @@ function syncProviderUI(provider, opts = {}) {
   });
   const baseEl = $("cfg-ds-base");
   const modelEl = $("cfg-ds-model");
-  const hint = $("cfg-ai-hint");
-  if (!preset) {
-    hint.textContent = "自定义接口：请手动填写 Base URL 与 Model。";
-    return;
+  if (preset) {
+    const knownBases = Object.values(presets).map((p) => p.base_url).filter(Boolean);
+    const knownModels = Object.values(presets).map((p) => p.model).filter(Boolean);
+    const force = !!opts.force;
+    if (force || !baseEl.value.trim() || knownBases.includes(baseEl.value.trim())) {
+      baseEl.value = preset.base_url || "";
+    }
+    if (force || !modelEl.value.trim() || knownModels.includes(modelEl.value.trim())) {
+      modelEl.value = preset.model || "";
+    }
   }
-  const knownBases = Object.values(presets).map((p) => p.base_url).filter(Boolean);
-  const knownModels = Object.values(presets).map((p) => p.model).filter(Boolean);
-  const force = !!opts.force;
-  if (force || !baseEl.value.trim() || knownBases.includes(baseEl.value.trim())) {
-    baseEl.value = preset.base_url || "";
-  }
-  if (force || !modelEl.value.trim() || knownModels.includes(modelEl.value.trim())) {
-    modelEl.value = preset.model || "";
-  }
-  hint.textContent = preset.doc
-    ? `将调用 ${baseEl.value}/chat/completions · 模型 ${modelEl.value} · 文档 ${preset.doc}`
-    : `将调用 ${baseEl.value}/chat/completions · 模型 ${modelEl.value}`;
+  renderModelChips(provider);
+  updateAiHint();
 }
 
 async function loadConfig() {
@@ -163,57 +190,12 @@ async function saveConfig() {
 
 $("btn-save-config").addEventListener("click", saveConfig);
 
-// 从 ~/.workbuddy/models.json 读取密钥，填入后自动保存
-$("btn-import-models").addEventListener("click", async () => {
-  const btn = $("btn-import-models");
-  const msg = $("config-msg");
-  btn.disabled = true;
-  btn.textContent = "导入中…";
-  try {
-    const data = await post("/api/models-import", {});
-    const models = data.models || {};
-    const filled = [];
-    const currentProvider = $("cfg-provider").value;
-    for (const [id, m] of Object.entries(models)) {
-      const target = IMPORT_TARGET[id];
-      if (!target) continue;
-      if (m.apiKey) {
-        $(target.key).value = m.apiKey;
-        filled.push(m.name || id);
-      }
-      // 只覆盖当前所选服务商的接口地址，避免把别的厂商地址冲掉
-      if (target.provider === currentProvider) {
-        if (m.url) $("cfg-ds-base").value = m.url;
-        if (target.model) $("cfg-ds-model").value = target.model;
-      }
-    }
-    if (!filled.length) {
-      msg.textContent = "✗ models.json 里没有找到可用密钥";
-      msg.className = "msg-err";
-      return;
-    }
-    await saveConfig();
-    msg.textContent = `✓ 已导入并保存：${filled.join("、")}`;
-    msg.className = "msg-ok";
-    syncProviderUI(currentProvider);
-  } catch (e) {
-    msg.textContent = "✗ " + e.message;
-    msg.className = "msg-err";
-  } finally {
-    btn.disabled = false;
-    btn.textContent = "从 models.json 导入密钥";
-  }
-});
-
-// 测试当前表单里的 AI 接口能否连通
+// 测试当前表单里的 AI 接口能否连通，结果用弹窗提示
 $("btn-test-ai").addEventListener("click", async () => {
   const btn = $("btn-test-ai");
-  const msg = $("config-msg");
   const provider = $("cfg-provider").value;
   btn.disabled = true;
   btn.textContent = "测试中…";
-  msg.textContent = "正在连接，请稍候…";
-  msg.className = "";
   try {
     const data = await post("/api/test-ai", {
       provider: provider,
@@ -221,12 +203,18 @@ $("btn-test-ai").addEventListener("click", async () => {
       base_url: $("cfg-ds-base").value.trim(),
       model: $("cfg-ds-model").value.trim(),
     });
-    msg.textContent = `✓ 连接成功：${data.name} · ${data.model} · ${data.base_url}` +
-      (data.reply ? ` → “${data.reply}”` : "");
-    msg.className = "msg-ok";
+    showModal("✓ 连接成功", `
+      <p><b>服务商：</b>${escapeHtml(data.name)}</p>
+      <p><b>模型：</b>${escapeHtml(data.model)}</p>
+      <p><b>接口：</b>${escapeHtml(data.base_url)}/chat/completions</p>
+      ${data.reply ? `<p><b>模型回复：</b>“${escapeHtml(data.reply)}”</p>` : ""}
+      <p class="hint">该模型已可用于「③ 文章生成」。</p>
+    `, true);
   } catch (e) {
-    msg.textContent = "✗ " + e.message;
-    msg.className = "msg-err";
+    showModal("✗ 连接失败", `
+      <p>${escapeHtml(e.message)}</p>
+      <p class="hint">常见原因：API Key 填错或已失效、模型名不存在、当日免费额度用尽、网络受限。</p>
+    `, false);
   } finally {
     btn.disabled = false;
     btn.textContent = "测试连接";
@@ -392,6 +380,28 @@ function escapeHtml(s) {
   d.textContent = s || "";
   return d.innerHTML;
 }
+
+// 弹窗提示
+function showModal(title, bodyHtml, ok) {
+  const mask = $("modal-mask");
+  const titleEl = $("modal-title");
+  titleEl.textContent = title;
+  titleEl.className = ok ? "ok" : "err";
+  $("modal-body").innerHTML = bodyHtml;
+  mask.classList.add("on");
+}
+
+function closeModal() {
+  $("modal-mask").classList.remove("on");
+}
+
+$("modal-ok").addEventListener("click", closeModal);
+$("modal-mask").addEventListener("click", (e) => {
+  if (e.target === $("modal-mask")) closeModal();
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") closeModal();
+});
 
 // ---------- 初始化 ----------
 checkConfig();

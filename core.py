@@ -33,7 +33,7 @@ PROVIDERS = {
     "deepseek": {
         "name": "DeepSeek",
         "base_url": "https://api.deepseek.com",
-        "model": "deepseek-chat",
+        "model": "deepseek-v4-flash",
         "key": "deepseek_api_key",
         "doc": "https://platform.deepseek.com/",
     },

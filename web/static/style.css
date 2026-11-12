@@ -122,6 +122,24 @@ input:focus, textarea:focus, select:focus {
 }
 textarea { resize: vertical; }
 
+/* 模型快捷选择标签 */
+.chips { display: flex; gap: 8px; flex-wrap: wrap; margin: -6px 0 14px; }
+.chips:empty { display: none; }
+.chips button {
+  padding: 5px 14px;
+  font-size: 12px;
+  border-radius: 14px;
+  background: #f1f5f9;
+  color: var(--muted);
+}
+.chips button:hover { border-color: var(--primary); color: var(--primary); }
+.chips button.active {
+  background: #eff6ff;
+  color: var(--primary);
+  border-color: var(--primary);
+  font-weight: 600;
+}
+
 /* 按模型服务商显示对应的 API Key 输入框 */
 .key-field { display: none; }
 .key-field.on { display: block; }
@@ -191,6 +209,33 @@ table.mini { width: 100%; border-collapse: collapse; font-size: 13px; }
 table.mini td { padding: 6px 10px; border-bottom: 1px solid var(--border); }
 table.mini td:first-child { font-weight: 600; width: 40%; }
 table.mini td:nth-child(2) { color: var(--muted); width: 15%; }
+
+/* 弹窗提示 */
+.modal-mask {
+  display: none;
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, .45);
+  z-index: 100;
+  align-items: center;
+  justify-content: center;
+}
+.modal-mask.on { display: flex; }
+.modal {
+  background: var(--card);
+  border-radius: var(--radius);
+  padding: 22px 24px;
+  width: min(500px, 90vw);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, .25);
+}
+.modal h3 { font-size: 16px; margin-bottom: 10px; }
+.modal h3.ok { color: var(--ok); }
+.modal h3.err { color: var(--err); }
+.modal-body { font-size: 13px; line-height: 1.8; word-break: break-all; }
+.modal-body p { margin-bottom: 4px; }
+.modal-body .hint { margin: 8px 0 0; }
+.modal-foot { margin-top: 18px; text-align: right; }
+.modal-foot button { padding: 8px 24px; }
 
 .footer {
   text-align: center;

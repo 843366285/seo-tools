@@ -21,8 +21,13 @@ CONFIG_EXAMPLE = BASE_DIR / "config.example.json"
 # WorkBuddy 等外部工具存放的模型配置，可作为 API Key 来源
 WORKBUDDY_MODELS = Path.home() / ".workbuddy" / "models.json"
 
-# 只从这里挑选本工具需要的模型，避免把无关密钥下发到前端
-IMPORTABLE_MODELS = {"deepseek-v4-flash", "deepseek-v4-pro", "u2-flash", "spark-x2.6"}
+# models.json 的模型 id → config.json 字段。
+# deepseek 系列只取 deepseek-v4-flash（与 pro 共用同一把 Key，模型名更明确）。
+MODELS_JSON_KEY_MAP = {
+    "u2-flash": "u2_flash_api_key",
+    "spark-x2.6": "spark_x26_api_key",
+    "deepseek-v4-flash": "deepseek_api_key",
+}
 
 DATA_DIR.mkdir(exist_ok=True)
 
@@ -35,17 +40,47 @@ app = Flask(
 
 # ---------- 配置 ----------
 
-def load_config():
-    """读取配置；若不存在则从示例复制一份"""
-    if not CONFIG_PATH.exists() and CONFIG_EXAMPLE.exists():
-        cfg = json.loads(CONFIG_EXAMPLE.read_text(encoding="utf-8"))
-        CONFIG_PATH.write_text(
-            json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8"
-        )
+def _seed_keys_from_models_json(cfg):
+    """从 ~/.workbuddy/models.json 补全 config.json 里为空的 AI Key。
+
+    仅在首次生成 config.json 时调用，之后一律以 config.json 为准，
+    避免用户手动清空某个 Key 后又被自动写回。
+    """
+    if not WORKBUDDY_MODELS.exists():
         return cfg
-    if CONFIG_PATH.exists():
-        return json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-    return {}
+    try:
+        items = json.loads(WORKBUDDY_MODELS.read_text(encoding="utf-8"))
+    except Exception:
+        return cfg
+    if not isinstance(items, list):
+        return cfg
+    by_id = {}
+    for it in items:
+        if isinstance(it, dict) and it.get("id") and it.get("apiKey"):
+            by_id.setdefault(it["id"], it["apiKey"])
+    filled = []
+    for mid, field in MODELS_JSON_KEY_MAP.items():
+        if not cfg.get(field) and by_id.get(mid):
+            cfg[field] = by_id[mid]
+            filled.append(mid)
+    if filled:
+        print(f"[配置] 已从 {WORKBUDDY_MODELS} 自动补全: {', '.join(filled)}")
+    return cfg
+
+
+def load_config():
+    """读取配置；若不存在则从示例复制一份，并从 models.json 补全 AI Key"""
+    first_run = not CONFIG_PATH.exists()
+    if first_run and CONFIG_EXAMPLE.exists():
+        cfg = json.loads(CONFIG_EXAMPLE.read_text(encoding="utf-8"))
+    elif CONFIG_PATH.exists():
+        cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    else:
+        cfg = {}
+    if first_run and cfg:
+        cfg = _seed_keys_from_models_json(cfg)
+        save_config(cfg)
+    return cfg
 
 
 def save_config(cfg):
@@ -130,36 +165,7 @@ def update_config():
     return jsonify({"ok": True})
 
 
-# ---------- 外部模型配置导入 / 连通性测试 ----------
-
-@app.route("/api/models-import", methods=["POST"])
-def models_import():
-    """从 ~/.workbuddy/models.json 读取本工具需要的模型配置（不下发无关密钥）"""
-    if not WORKBUDDY_MODELS.exists():
-        return jsonify({"ok": False, "error": f"找不到 {WORKBUDDY_MODELS}"}), 404
-    try:
-        items = json.loads(WORKBUDDY_MODELS.read_text(encoding="utf-8"))
-    except Exception as e:
-        return jsonify({"ok": False, "error": f"解析失败: {e}"}), 400
-    if not isinstance(items, list):
-        return jsonify({"ok": False, "error": "models.json 格式不正确（应为数组）"}), 400
-
-    found = {}
-    for it in items:
-        if not isinstance(it, dict):
-            continue
-        mid = it.get("id")
-        if mid in IMPORTABLE_MODELS:
-            found[mid] = {
-                "name": it.get("name") or mid,
-                "vendor": it.get("vendor", ""),
-                "url": it.get("url", ""),
-                "apiKey": it.get("apiKey", ""),
-            }
-    if not found:
-        return jsonify({"ok": False, "error": "models.json 里没有 u2-flash / spark-x2.6 / deepseek 系列模型"}), 404
-    return jsonify({"ok": True, "file": str(WORKBUDDY_MODELS), "models": found})
-
+# ---------- AI 连通性测试 ----------
 
 @app.route("/api/test-ai", methods=["POST"])
 def test_ai():
