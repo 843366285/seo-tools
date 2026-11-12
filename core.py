@@ -62,12 +62,59 @@ PROVIDERS = {
 
 DEFAULT_PROVIDER = "deepseek"
 
+# 各服务商可选的模型名。用于识别「切换服务商后残留在 config.json 里的别家模型」这类脏值。
+PROVIDER_MODELS = {
+    "deepseek": ("deepseek-flash", "deepseek-v4-pro"),
+    "u2-flash": ("u2-flash",),
+    "spark-x2.6": ("spark-x2.6",),
+}
+
+# 历史版本遗留的模型名 → 现行名称。旧 config.json 里的值会自动归一。
+LEGACY_MODEL_ALIASES = {"deepseek-v4-flash": "deepseek-flash"}
+
+
+def _norm_model(name):
+    return LEGACY_MODEL_ALIASES.get(name, name)
+
+
+def _normalize_model(provider, model):
+    """把脏模型名归一成当前服务商可用的名字。
+
+    - 旧版本遗留名（deepseek-v4-flash）先映射到现名；
+    - 映射后若属于别家服务商，说明是切换服务商时漏写的脏值，回落到本服务商默认；
+    - 不认识的名字视为用户显式填写的自定义模型，原样保留。
+    """
+    model = _norm_model(model)
+    if provider == "custom" or not model:
+        return model
+    own = {_norm_model(m) for m in PROVIDER_MODELS.get(provider, ())}
+    if model in own:
+        return model
+    for p, models in PROVIDER_MODELS.items():
+        if p == provider:
+            continue
+        if model in {_norm_model(m) for m in models}:
+            return PROVIDERS[provider]["model"]
+    return model
+
+
+def _normalize_base_url(provider, base_url):
+    """别家服务商的接口地址视为脏值，回落到本服务商预设；自建网关地址原样保留。"""
+    if provider == "custom" or not base_url:
+        return base_url
+    preset_base = PROVIDERS[provider]["base_url"]
+    known = {p["base_url"] for p in PROVIDERS.values() if p["base_url"]}
+    if base_url in known and base_url != preset_base:
+        return preset_base
+    return base_url
+
 
 def resolve_ai_config(cfg):
     """按 ai_provider 解析实际调用的 key / base_url / model。
 
     cfg 中显式填写的 deepseek_base_url / deepseek_model 优先于预设，
-    方便用户用自建网关或同名模型的自定义部署。
+    方便用户用自建网关或同名模型的自定义部署；但明显属于别家服务商的
+    脏值会被自动纠正，避免「服务商已切换、模型名还留着上一家」。
     """
     provider = cfg.get("ai_provider") or DEFAULT_PROVIDER
     preset = PROVIDERS.get(provider)
@@ -77,8 +124,10 @@ def resolve_ai_config(cfg):
         "provider": provider,
         "name": preset["name"],
         "api_key": cfg.get(preset["key"]) or cfg.get("deepseek_api_key") or "",
-        "base_url": cfg.get("deepseek_base_url") or preset["base_url"],
-        "model": cfg.get("deepseek_model") or preset["model"],
+        "base_url": _normalize_base_url(
+            provider, cfg.get("deepseek_base_url") or "") or preset["base_url"],
+        "model": _normalize_model(
+            provider, cfg.get("deepseek_model") or "") or preset["model"],
     }
 
 

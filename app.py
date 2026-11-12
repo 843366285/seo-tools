@@ -142,6 +142,8 @@ def get_config():
     masked["version"] = updater.local_version()
     # 下发给前端用于自动填充 Base URL / Model
     masked["providers"] = core.PROVIDERS
+    masked["provider_models"] = core.PROVIDER_MODELS
+    masked["legacy_model_aliases"] = core.LEGACY_MODEL_ALIASES
     masked["ai_provider"] = cfg.get("ai_provider") or core.DEFAULT_PROVIDER
     masked["ai_resolved"] = {
         k: v for k, v in core.resolve_ai_config(cfg).items() if k != "api_key"

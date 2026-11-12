@@ -77,10 +77,27 @@ const KEY_FIELD = {
   custom: "cfg-key-deepseek",
 };
 
-// 部分服务商有多个可选模型，用快捷标签切换（少于 2 个不显示）
-const PROVIDER_MODELS = {
+// 各服务商可选模型（后端下发，多于 2 个用快捷标签切换）
+let PROVIDER_MODELS = {
   deepseek: ["deepseek-flash", "deepseek-v4-pro"],
+  "u2-flash": ["u2-flash"],
+  "spark-x2.6": ["spark-x2.6"],
 };
+
+// 历史版本遗留的模型名 → 现名（后端下发）
+let LEGACY_ALIASES = { "deepseek-v4-flash": "deepseek-flash" };
+
+// 判断模型名是否属于别家服务商（切换服务商后残留的脏值）
+function isForeignModel(provider, model) {
+  if (!model || provider === "custom") return false;
+  const norm = (m) => (LEGACY_ALIASES[m] || m);
+  const m = norm(model);
+  const own = (PROVIDER_MODELS[provider] || []).map(norm);
+  if (own.includes(m)) return false;
+  return Object.entries(PROVIDER_MODELS)
+    .filter(([p]) => p !== provider)
+    .some(([, ms]) => ms.map(norm).includes(m));
+}
 
 function renderModelChips(provider) {
   const box = $("model-chips");
@@ -127,12 +144,15 @@ function syncProviderUI(provider, opts = {}) {
   const modelEl = $("cfg-ds-model");
   if (preset) {
     const knownBases = Object.values(presets).map((p) => p.base_url).filter(Boolean);
-    const knownModels = Object.values(presets).map((p) => p.model).filter(Boolean);
+    const base = baseEl.value.trim();
+    const model = modelEl.value.trim();
     const force = !!opts.force;
-    if (force || !baseEl.value.trim() || knownBases.includes(baseEl.value.trim())) {
+    // 接口地址：空、或明显是别家的 → 用预设
+    if (force || !base || (knownBases.includes(base) && base !== preset.base_url)) {
       baseEl.value = preset.base_url || "";
     }
-    if (force || !modelEl.value.trim() || knownModels.includes(modelEl.value.trim())) {
+    // 模型名：空、或是别家服务商的残留脏值 → 用预设；用户自填的自定义名保留
+    if (force || !model || isForeignModel(provider, model)) {
       modelEl.value = preset.model || "";
     }
   }
@@ -148,6 +168,8 @@ async function loadConfig() {
       if (cfg[k]) $(id).value = cfg[k];
     }
     $("cfg-provider").value = cfg.ai_provider || "deepseek";
+    if (cfg.provider_models) PROVIDER_MODELS = cfg.provider_models;
+    if (cfg.legacy_model_aliases) LEGACY_ALIASES = cfg.legacy_model_aliases;
     syncProviderUI($("cfg-provider").value);
     renderVersion(cfg.version);
   } catch (e) { /* ignore */ }

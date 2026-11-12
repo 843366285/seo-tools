@@ -125,6 +125,8 @@ fitfeverwear-seo-tool/
 
 均为 OpenAI 兼容的 `/chat/completions` + Bearer 认证，所选服务商的 Key 互相独立保存，切换时无需重填。
 
+**脏值自愈**：`config.json` 里只有一个共用的模型名 / 接口地址字段，历史上出现过「服务商已切成 A、模型名还留着 B 的」导致 ③ 生成报 `model_not_found` 的情况。现在后端会做归一：旧版本遗留名（如 `deepseek-v4-flash`）自动映射到现名；明显属于别家服务商的模型名 / 接口地址回落到当前服务商预设。用户自己填的自定义模型名和自建网关地址不受影响，原样保留。
+
 选 `deepseek` 时，Model 输入框下方会出现 `deepseek-flash` / `deepseek-v4-pro` 两个快捷标签，点一下即可切换（也可直接在输入框手填其他模型名）。两个模型名均以 DeepSeek 官方文档为准。
 
 **密钥来源**：首次生成 `config.json` 时，会自动从 `~/.workbuddy/models.json` 补全 `u2-flash` / `spark-x2.6` / `deepseek-v4-*` 的 Key（只读这几个 id，其他密钥不读取）；之后一律以 `config.json` 为准，手动清空不会被自动写回。
