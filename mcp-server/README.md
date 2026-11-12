@@ -1,0 +1,83 @@
+# fitfeverwear Serper MCP Server
+
+把工具 ① 数据采集的能力暴露成 MCP 工具，让 Claude Code / Codex CLI 这类 agent 也能直接查 Google SERP。
+检索式展开（dorks）和采集逻辑直接复用 `../core.py`，**和桌面工具是同一套行为**，不会出现两边结果不一致。
+
+## 工具列表
+
+| 工具 | 作用 | 是否消耗额度 |
+|---|---|---|
+| `serper_dorks(seed, mode, competitor)` | 把种子词展开成 Google 检索式，返回通道名 + 条数 | 否 |
+| `serper_search(query, gl, hl, num)` | 查一次 SERP，返回自然结果 + People Also Ask | 1 次调用 |
+| `serper_collect(seed/mode/competitor 或 queries, output)` | 批量采集，返回全部结果，可选写 Excel | 每条检索式 1 次 |
+
+`mode` 三档：`plain`（1 条）/ `standard`（5 条）/ `deep`（9 条，需竞品域名）。
+**跑 `serper_collect` 前先调 `serper_dorks` 看 cost**，一条检索式 = 一次 Serper 调用。
+
+## API Key
+
+按顺序读取，不用重复填：
+
+1. 环境变量 `SERPER_API_KEY`
+2. `../config.json` 的 `serper_api_key`（和桌面工具共用）
+
+## 启动
+
+```bash
+python mcp-server/server.py
+```
+
+依赖：`pip install -r requirements.txt`（已含 `mcp>=1.2,<2`）。
+
+## 接入 Claude Code
+
+命令行添加：
+
+```bash
+claude mcp add fitfeverwear-serper -- python D:/VibeCoding/HUDAN/fitfeverwear-seo-tool/mcp-server/server.py
+```
+
+或写进项目根目录的 `.mcp.json`：
+
+```json
+{
+  "mcpServers": {
+    "fitfeverwear-serper": {
+      "command": "python",
+      "args": ["D:/VibeCoding/HUDAN/fitfeverwear-seo-tool/mcp-server/server.py"]
+    }
+  }
+}
+```
+
+## 接入 Codex CLI
+
+编辑 `~/.codex/config.toml`（Windows 是 `C:\Users\<你>\.codex\config.toml`）：
+
+```toml
+[mcp_servers.fitfeverwear-serper]
+command = "python"
+args = ["D:/VibeCoding/HUDAN/fitfeverwear-seo-tool/mcp-server/server.py"]
+```
+
+或用命令行：
+
+```bash
+codex mcp add fitfeverwear-serper -- python D:/VibeCoding/HUDAN/fitfeverwear-seo-tool/mcp-server/server.py
+```
+
+改完重启客户端，用 `claude mcp list` / `codex mcp list` 确认已挂上。
+
+## 冒烟测试
+
+不调 API、不消耗额度，只验证握手和工具注册：
+
+```bash
+python mcp-server/smoke_test.py
+```
+
+## 适合 / 不适合
+
+**适合交给 agent 的**：临时查一个词的 SERP、看某篇文章排第几、找几条真实用户评论当写作素材。
+
+**仍建议走桌面工具的**：要重复跑、要落 Excel、要进 ② 评分、要回填 Step 6 —— 这些是流水线的活，一次性的查询才交给 agent。

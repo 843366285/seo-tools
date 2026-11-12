@@ -84,6 +84,24 @@ python scripts/04_wp_publisher.py --file data/article.md --status draft
 python scripts/05_gsc_checker.py --url "https://fitfeverwear.com/your-article"
 ```
 
+### 方式三：MCP（让 Claude Code / Codex 直接查 SERP）
+
+一次性查询没必要开工具——把 ① 的采集能力包成 MCP 工具挂给 agent 就行。
+三个工具：`serper_dorks`（展开检索式，不耗额度）、`serper_search`（查一次 SERP）、
+`serper_collect`（批量采集，可写 Excel）。逻辑复用 `core.py`，与桌面工具同一套。
+
+```bash
+# Claude Code
+claude mcp add fitfeverwear-serper -- python D:/VibeCoding/HUDAN/fitfeverwear-seo-tool/mcp-server/server.py
+
+# Codex CLI：编辑 ~/.codex/config.toml
+# [mcp_servers.fitfeverwear-serper]
+# command = "python"
+# args = ["D:/VibeCoding/HUDAN/fitfeverwear-seo-tool/mcp-server/server.py"]
+```
+
+详见 [mcp-server/README.md](mcp-server/README.md)。
+
 ## 目录结构
 
 ```
@@ -105,6 +123,10 @@ fitfeverwear-seo-tool/
 │   ├── 03_article_generator.py
 │   ├── 04_wp_publisher.py
 │   └── 05_gsc_checker.py
+├── mcp-server/                    # MCP 服务：把 ① 采集能力暴露给 Claude Code / Codex
+│   ├── server.py                  #   serper_dorks / serper_search / serper_collect
+│   ├── smoke_test.py              #   不耗额度的握手冒烟测试
+│   └── README.md                  #   客户端接入配置
 ├── templates/
 │   └── fitfeverwear-seo-content-SKILL.md   # 标准说明书（唯一事实来源）
 └── data/                          # 输出目录（自动生成）
