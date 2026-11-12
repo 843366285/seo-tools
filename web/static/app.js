@@ -79,7 +79,7 @@ const KEY_FIELD = {
 
 // 部分服务商有多个可选模型，用快捷标签切换（少于 2 个不显示）
 const PROVIDER_MODELS = {
-  deepseek: ["deepseek-v4-flash", "deepseek-v4-pro"],
+  deepseek: ["deepseek-flash", "deepseek-v4-pro"],
 };
 
 function renderModelChips(provider) {
@@ -149,7 +149,16 @@ async function loadConfig() {
     }
     $("cfg-provider").value = cfg.ai_provider || "deepseek";
     syncProviderUI($("cfg-provider").value);
+    renderVersion(cfg.version);
   } catch (e) { /* ignore */ }
+}
+
+function renderVersion(v) {
+  const el = $("ver-footer");
+  if (!el) return;
+  el.textContent = v && v.short
+    ? `版本 v${v.short} · ${v.date || ""}`
+    : "版本未知";
 }
 
 $("cfg-provider").addEventListener("change", () => {
@@ -374,6 +383,110 @@ async function loadFiles() {
   }
 }
 
+// ---------- 在线更新 ----------
+function verText(v) {
+  return v && v.short ? `v${v.short}` : "未知版本";
+}
+
+async function checkUpdate() {
+  const btn = $("btn-check-update");
+  btn.disabled = true;
+  btn.textContent = "检查中…";
+  try {
+    const d = await api("/api/update");
+    renderUpdateCheck(d);
+  } catch (e) {
+    showModal("✗ 检查失败", `
+      <p>${escapeHtml(e.message)}</p>
+      <p class="hint">请确认能访问 GitHub，且本机已安装 Git。</p>
+    `, false);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "检查更新";
+  }
+}
+
+function renderUpdateCheck(d) {
+  const local = d.local || {};
+  const head = d.remote_head || {};
+
+  if (!d.supported) {
+    showModal("无法在线更新", `
+      <p>${escapeHtml(d.reason || "当前环境不支持在线更新。")}</p>
+      <p class="hint">在线更新要求工具以 Git 仓库形式存在（而非解压版），并安装 Git。</p>
+    `, false);
+    return;
+  }
+  if (!d.ok) {
+    showModal("✗ 检查失败", `
+      <p>${escapeHtml(d.error || "未知错误")}</p>
+      <p><b>当前版本：</b>${escapeHtml(verText(local))} · ${escapeHtml(local.date || "")}</p>
+      <p class="hint">常见原因：网络无法访问 GitHub、Git 未安装、远端仓库地址变更。可稍后重试。</p>
+    `, false);
+    return;
+  }
+
+  const base = `
+    <p><b>当前版本：</b>${escapeHtml(verText(local))} · ${escapeHtml(local.date || "")} · ${escapeHtml(local.subject || "")}</p>
+    <p><b>线上版本：</b>${escapeHtml(verText(head))} · ${escapeHtml(head.date || "")} · ${escapeHtml(head.subject || "")}</p>
+    <p><b>仓库：</b>${escapeHtml(d.remote || "")}</p>
+  `;
+
+  if (d.behind > 0) {
+    const items = (d.log || []).map((l) => `<li>${escapeHtml(l)}</li>`).join("");
+    showModal(`发现 ${d.behind} 个新提交`, `
+      ${base}
+      ${items ? `<ul class="commit-list">${items}</ul>` : ""}
+      <p class="hint">点击「立即更新」会从 Git 拉取最新代码并自动重启应用，无需重新下载。你的配置与数据不会被覆盖。</p>
+    `, true, { okLabel: "立即更新", cancelLabel: "取消", onOk: applyUpdate });
+    return;
+  }
+
+  const extra = d.ahead > 0
+    ? `<p class="hint">注意：本地有 ${d.ahead} 个未推送到远端的提交。</p>`
+    : "";
+  showModal("已是最新版本", `
+    ${base}
+    ${extra}
+    <p class="hint">无需更新。</p>
+  `, true, { cancelLabel: null });
+}
+
+async function applyUpdate() {
+  showModal("正在更新…", `
+    <p>正在从 Git 拉取最新代码，请稍候…</p>
+    <p class="hint">更新完成后应用会自动重启，本页面将自动刷新。</p>
+  `, true, { cancelLabel: null, hideOk: true });
+  try {
+    const d = await post("/api/update", { action: "apply" });
+    showModal("✓ 更新完成", `
+      <p><b>已更新到：</b>${escapeHtml(verText(d.updated_to))} · ${escapeHtml((d.updated_to || {}).date || "")}</p>
+      <p>应用正在重启，页面稍后将自动刷新…</p>
+    `, true, { cancelLabel: null, hideOk: true });
+    waitAndReload();
+  } catch (e) {
+    showModal("✗ 更新失败", `
+      <p>${escapeHtml(e.message)}</p>
+      <p class="hint">未做任何改动，当前版本仍可正常使用。可检查网络后重试。</p>
+    `, false);
+  }
+}
+
+async function waitAndReload(timeoutMs = 90000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 1500));
+    try {
+      await api("/api/config");
+      location.reload();
+      return;
+    } catch (e) { /* 服务还没起来，继续等 */ }
+  }
+  showModal("重启耗时较长", `<p>应用仍在重启中，请手动刷新页面。</p>`, false);
+}
+
+$("btn-check-update").addEventListener("click", checkUpdate);
+
 // ---------- 工具 ----------
 function escapeHtml(s) {
   const d = document.createElement("div");
@@ -382,20 +495,37 @@ function escapeHtml(s) {
 }
 
 // 弹窗提示
-function showModal(title, bodyHtml, ok) {
+// opts: { okLabel, cancelLabel, hideOk, onOk }
+let modalOkHandler = null;
+
+function showModal(title, bodyHtml, ok, opts = {}) {
   const mask = $("modal-mask");
   const titleEl = $("modal-title");
   titleEl.textContent = title;
   titleEl.className = ok ? "ok" : "err";
   $("modal-body").innerHTML = bodyHtml;
+  const okBtn = $("modal-ok");
+  const cancelBtn = $("modal-cancel");
+  okBtn.textContent = opts.okLabel || "确定";
+  okBtn.style.display = opts.hideOk ? "none" : "";
+  cancelBtn.style.display = opts.cancelLabel === null ? "none" : "";
+  cancelBtn.textContent = opts.cancelLabel || "取消";
+  modalOkHandler = opts.onOk || null;
   mask.classList.add("on");
 }
 
 function closeModal() {
+  modalOkHandler = null;
   $("modal-mask").classList.remove("on");
 }
 
-$("modal-ok").addEventListener("click", closeModal);
+$("modal-ok").addEventListener("click", () => {
+  const handler = modalOkHandler;
+  modalOkHandler = null;
+  if (handler) handler();
+  else closeModal();
+});
+$("modal-cancel").addEventListener("click", closeModal);
 $("modal-mask").addEventListener("click", (e) => {
   if (e.target === $("modal-mask")) closeModal();
 });

@@ -16,7 +16,10 @@
       <p class="sub">评论驱动选题 · AI 结构化内容 · Google 收录获客</p>
     </div>
   </div>
-  <span id="config-status" class="status"><span class="dot"></span>检查配置中…</span>
+  <div class="topbar-right">
+    <span id="config-status" class="status"><span class="dot"></span>检查配置中…</span>
+    <button id="btn-check-update" class="btn-ghost" type="button">检查更新</button>
+  </div>
 </header>
 
 <nav class="tabs">
@@ -142,7 +145,7 @@
       <h3>AI 模型（③ 文章生成）</h3>
       <label>模型服务商
         <select id="cfg-provider">
-          <option value="deepseek">DeepSeek（deepseek-v4-flash / v4-pro）</option>
+          <option value="deepseek">DeepSeek（deepseek-flash / v4-pro）</option>
           <option value="u2-flash">云知声 U2-Flash</option>
           <option value="spark-x2.6">讯飞星火 Spark X2.6</option>
           <option value="custom">自定义（手动填写接口地址）</option>
@@ -181,7 +184,7 @@
 </main>
 
 <footer class="footer">
-  AI-SEO工具（试运行） · 数据仅存本机 · 生成内容需人工核查
+  AI-SEO工具（试运行） · <span id="ver-footer">版本检测中…</span> · 数据仅存本机 · 生成内容需人工核查
 </footer>
 
 <div id="modal-mask" class="modal-mask">
@@ -189,7 +192,8 @@
     <h3 id="modal-title"></h3>
     <div id="modal-body" class="modal-body"></div>
     <div class="modal-foot">
-      <button id="modal-ok" class="primary">确定</button>
+      <button id="modal-cancel" type="button">取消</button>
+      <button id="modal-ok" class="primary" type="button">确定</button>
     </div>
   </div>
 </div>

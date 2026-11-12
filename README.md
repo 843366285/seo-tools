@@ -118,18 +118,20 @@ fitfeverwear-seo-tool/
 
 | `ai_provider` | 接口地址 | 模型 | Key 字段 |
 |---|---|---|---|
-| `deepseek` | `https://api.deepseek.com` | `deepseek-v4-flash`（可切 `deepseek-v4-pro`） | `deepseek_api_key` |
+| `deepseek` | `https://api.deepseek.com` | `deepseek-flash`（可切 `deepseek-v4-pro`） | `deepseek_api_key` |
 | `u2-flash` | `https://maas-api.unisound.com/v1` | `u2-flash` | `u2_flash_api_key` |
 | `spark-x2.6` | `https://maas-api.cn-huabei-1.xf-yun.com/v2` | `spark-x2.6` | `spark_x26_api_key` |
 | `custom` | 手动填写 | 手动填写 | `deepseek_api_key` |
 
 均为 OpenAI 兼容的 `/chat/completions` + Bearer 认证，所选服务商的 Key 互相独立保存，切换时无需重填。
 
-选 `deepseek` 时，Model 输入框下方会出现 `deepseek-v4-flash` / `deepseek-v4-pro` 两个快捷标签，点一下即可切换（也可直接在输入框手填其他模型名）。
+选 `deepseek` 时，Model 输入框下方会出现 `deepseek-flash` / `deepseek-v4-pro` 两个快捷标签，点一下即可切换（也可直接在输入框手填其他模型名）。两个模型名均以 DeepSeek 官方文档为准。
 
 **密钥来源**：首次生成 `config.json` 时，会自动从 `~/.workbuddy/models.json` 补全 `u2-flash` / `spark-x2.6` / `deepseek-v4-*` 的 Key（只读这几个 id，其他密钥不读取）；之后一律以 `config.json` 为准，手动清空不会被自动写回。
 
 **测连通性**：点「测试连接」会用当前表单参数发一次最小请求，弹窗告知「连接成功」（含服务商 / 模型 / 接口 / 模型回复）或「连接失败」（含 HTTP 状态与报错原因）。
+
+**在线更新**：右上角「检查更新」会 `git fetch` 远端并对比版本。发现新提交时弹窗列出提交清单，点「立即更新」执行 `git merge --ff-only` 拉平代码，随后自动重启应用、页面自动刷新——不需要重新下载或重装。只做快进合并，本地有未推送提交或改动时会直接报错而不擅自处理；`config.json`、`data/`、凭据文件均在 `.gitignore` 中，更新不会覆盖配置与数据。
 
 ## 关键说明
 

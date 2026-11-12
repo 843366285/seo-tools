@@ -3,7 +3,9 @@
 提供 Web UI + REST API，供桌面应用（pywebview）和浏览器调用。
 """
 import json
+import socket
 import sys
+import time
 from pathlib import Path
 
 import requests
@@ -12,6 +14,7 @@ from flask import Flask, jsonify, render_template, request, send_from_directory
 # 确保能 import 同目录的 core.py
 sys.path.insert(0, str(Path(__file__).parent))
 import core  # noqa: E402
+import updater  # noqa: E402
 
 BASE_DIR = Path(__file__).parent
 DATA_DIR = BASE_DIR / "data"
@@ -21,8 +24,8 @@ CONFIG_EXAMPLE = BASE_DIR / "config.example.json"
 # WorkBuddy 等外部工具存放的模型配置，可作为 API Key 来源
 WORKBUDDY_MODELS = Path.home() / ".workbuddy" / "models.json"
 
-# models.json 的模型 id → config.json 字段。
-# deepseek 系列只取 deepseek-v4-flash（与 pro 共用同一把 Key，模型名更明确）。
+# models.json 的条目 id → config.json 字段。这里只用 models.json 取 API Key，
+# 条目标签本身不重要：deepseek 两条记录共用同一把 Key，任取一条即可。
 MODELS_JSON_KEY_MAP = {
     "u2-flash": "u2_flash_api_key",
     "spark-x2.6": "spark_x26_api_key",
@@ -135,6 +138,8 @@ def get_config():
     masked = dict(cfg)
     for k in SECRET_KEYS:
         masked[k] = mask(masked.get(k))
+    # 当前版本号（用于界面展示与更新提示）
+    masked["version"] = updater.local_version()
     # 下发给前端用于自动填充 Base URL / Model
     masked["providers"] = core.PROVIDERS
     masked["ai_provider"] = cfg.get("ai_provider") or core.DEFAULT_PROVIDER
@@ -217,6 +222,24 @@ def test_ai():
                         "base_url": base_url, "model": model, "reply": reply})
     except requests.RequestException as e:
         return jsonify({"ok": False, "error": f"连接失败: {e}"}), 400
+
+
+# ---------- 在线更新 ----------
+
+@app.route("/api/update", methods=["GET"])
+def update_check():
+    """检查远端是否有新版本（只读，不改动本地文件）"""
+    return jsonify(updater.check_update())
+
+
+@app.route("/api/update", methods=["POST"])
+def update_apply():
+    """拉取远端最新代码，成功后由新进程接管并热重启"""
+    result = updater.apply_update()
+    if not result.get("ok"):
+        return jsonify(result), 400
+    updater.restart(delay=3)
+    return jsonify(result)
 
 
 # ---------- ① 数据采集 ----------
@@ -351,5 +374,17 @@ def download():
     return send_from_directory(str(DATA_DIR), name, as_attachment=True)
 
 
+def _wait_port_free(port, host="127.0.0.1", timeout=20):
+    """热重启时旧进程可能还没释放端口，稍等片刻再绑定。"""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            if s.connect_ex((host, port)) != 0:
+                return True
+        time.sleep(0.3)
+    return False
+
+
 if __name__ == "__main__":
+    _wait_port_free(5000)
     app.run(host="127.0.0.1", port=5000, debug=False)
