@@ -1,5 +1,7 @@
 {
+  "serp_provider": "serpbase",
   "serper_api_key": "",
+  "serpbase_api_key": "",
   "ai_provider": "deepseek",
   "deepseek_api_key": "",
   "u2_flash_api_key": "",

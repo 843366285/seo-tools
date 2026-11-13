@@ -94,7 +94,9 @@ def save_config(cfg):
 
 # 允许通过 /api/config 写入的字段白名单
 CONFIG_KEYS = [
+    "serp_provider",
     "serper_api_key",
+    "serpbase_api_key",
     "ai_provider",
     "deepseek_api_key",
     "u2_flash_api_key",
@@ -110,6 +112,7 @@ CONFIG_KEYS = [
 
 SECRET_KEYS = (
     "serper_api_key",
+    "serpbase_api_key",
     "deepseek_api_key",
     "u2_flash_api_key",
     "spark_x26_api_key",
@@ -143,6 +146,8 @@ def get_config():
     masked["version"] = updater.local_version()
     # 下发给前端用于自动填充 Base URL / Model
     masked["providers"] = core.PROVIDERS
+    masked["serp_providers"] = core.SERP_PROVIDERS
+    masked["serp_provider"] = core.resolve_serp_config(cfg)["provider"]
     masked["provider_models"] = core.PROVIDER_MODELS
     masked["legacy_model_aliases"] = core.LEGACY_MODEL_ALIASES
     masked["ai_provider"] = cfg.get("ai_provider") or core.DEFAULT_PROVIDER
@@ -164,6 +169,9 @@ def update_config():
         if k in cfg and v and "****" in str(v):
             continue
         cfg[k] = v if v else ""
+    # 数据源只接受已知值，非法值回落到默认
+    if cfg.get("serp_provider") not in core.SERP_PROVIDERS:
+        cfg["serp_provider"] = core.DEFAULT_SERP_PROVIDER
     # 未显式填写时，按所选服务商补齐默认接口地址与模型名
     preset = core.PROVIDERS.get(cfg.get("ai_provider") or core.DEFAULT_PROVIDER) or {}
     if preset:
@@ -286,7 +294,7 @@ def collect():
     输入二选一：
       - seed + mode (+competitor)：自动展开成 Google 检索式（dorks）
       - queries：自定义检索式，每行一条（优先于 seed）
-    dry_run=true 时只返回展开后的检索式，不调用 Serper。
+    dry_run=true 时只返回展开后的检索式，不调用搜索接口。
     """
     cfg = load_config()
     data = request.get_json(force=True)
@@ -312,15 +320,18 @@ def collect():
             "expanded": expanded,
         })
 
-    api_key = cfg.get("serper_api_key")
-    if not api_key:
+    serp = core.resolve_serp_config(cfg)
+    if not serp["api_key"]:
         return jsonify({
-            "error": "请先在「配置」页填写 Serper API Key",
+            "error": f"请先在「配置」页填写 {serp['name']} API Key",
             "need_key": True,
+            "provider": serp["provider"],
         }), 400
     try:
         df = core.serp_collect(
-            queries, api_key, gl=data.get("gl", "us"), hl=data.get("hl", "en")
+            queries, serp["api_key"],
+            gl=data.get("gl", "us"), hl=data.get("hl", "en"),
+            provider=serp["provider"],
         )
         out = DATA_DIR / "serp_raw.xlsx"
         df.to_excel(out, index=False)

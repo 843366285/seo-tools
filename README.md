@@ -138,6 +138,8 @@ fitfeverwear-seo-tool/
 
 | 密钥 | 获取地址 | 费用 |
 |---|---|---|
+| `serp_provider` | ——（配置页下拉） | 选哪家 SERP 数据源，见下节 |
+| `serpbase_api_key` | https://serpbase.dev 注册（邮箱即可，免绑卡） | $3 / 10,000 次，额度永不过期 |
 | `serper_api_key` | https://serper.dev 注册 | 免费 2500 次（够验证） |
 | `deepseek_api_key` | https://platform.deepseek.com | 按量付费，很便宜 |
 | `u2_flash_api_key` | 云知声 MaaS 平台（https://maas.unisound.com/） | 新用户有免费额度 |
@@ -166,11 +168,22 @@ fitfeverwear-seo-tool/
 
 **测连通性**：点「测试连接」会用当前表单参数发一次最小请求，弹窗告知「连接成功」（含服务商 / 模型 / 接口 / 模型回复）或「连接失败」（含 HTTP 状态与报错原因）。
 
+### SERP 数据源（① 数据采集）
+
+「⚙ 配置」页可下拉选择两家，各自独立保存 Key，切换时无需重填：
+
+| `serp_provider` | 接口 | 单价 | 免费额度 | 额度过期 |
+|---|---|---|---|---|
+| `serpbase`（默认） | `POST https://api.serpbase.dev/google/search` | ≈$0.30–0.50 / 千次 | 注册即送（100–500 次，以官网为准） | 永不过期 |
+| `serper` | `POST https://google.serper.dev/search` | $1.00 / 千次 | 2,500 次 | 未明确 |
+
+两家都是 `X-API-Key` 头 + POST JSON，返回结构高度相似。`core.serp_search()` 已把两者归一化（统一成 `organic` / `peopleAlsoAsk`），因此下游的 dorks 展开、Excel 落盘、通道标注、MCP 工具都无需区分数据源。SerpBase 用 `status == 0` 表示成功（HTTP 200 不代表成功），且失败的搜索不扣费——这一判断已在适配器里处理。
+
 **在线更新**：右上角「检查更新」会 `git fetch` 远端并对比版本。发现新提交时弹窗列出提交清单，点「立即更新」执行 `git merge --ff-only` 拉平代码，随后自动重启应用、页面自动刷新——不需要重新下载或重装。只做快进合并，本地有未推送提交或改动时会直接报错而不擅自处理；`config.json`、`data/`、凭据文件均在 `.gitignore` 中，更新不会覆盖配置与数据。重启由 `/api/health` 探针确认新进程接管（返回当前运行版本号）后再刷新页面；新进程拉起失败时旧进程会继续提供服务，不会出现「新的没起来、旧的也没了」的真空。`index.html` 引入的 `app.js` / `style.css` 会带上当前提交号（`?v=<commit>`），版本一变缓存即失效，热更新后不会继续读到旧的静态资源。
 
 ## 关键说明
 
-- **数据源**：默认 Serper.dev（免费额度足够验证），可换 SerpApi
+- **数据源**：默认 SerpBase（$3 起、额度不过期），可下拉切换 Serper.dev；两家返回已归一化
 - **AI**：默认 DeepSeek（便宜），可在配置页下拉切换 u2-flash / spark-x2.6 / 任意 OpenAI 兼容 API
 - **发布**：默认 WordPress REST API；若站点不是 WordPress，需调整
 - **标准**：`templates/fitfeverwear-seo-content-SKILL.md` 是唯一事实来源。③ 生成时后端实时读取其中的 `## Operating principles`（写作原则，注入 system prompt）与 `### Step 3 — Article generation`（文章结构，注入 user prompt）；改文件即改生成行为，无需改代码。文件缺失或标题不匹配时回落到 `core.py` 里的 `DEFAULT_PRINCIPLES` / `DEFAULT_STRUCTURE`，③ 面板顶部的状态条会显示「标准已加载 vX.X」或「标准未接上」。③ 面板的「预览标准」可查看当前生效的完整文件。

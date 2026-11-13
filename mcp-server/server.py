@@ -8,8 +8,9 @@
     python mcp-server/server.py
 
 API Key 来源（按顺序）：
-    1. 环境变量 SERPER_API_KEY
-    2. ../config.json 的 serper_api_key（和桌面工具共用，不用重复填）
+    1. 环境变量 SERPER_API_KEY / SERPBASE_API_KEY
+    2. ../config.json 的 serp_provider + 对应的 serper_api_key / serpbase_api_key
+       （和桌面工具共用，不用重复填）
 """
 import json
 import os
@@ -24,21 +25,26 @@ from mcp.server.fastmcp import FastMCP  # noqa: E402
 mcp = FastMCP("fitfeverwear-serper")
 
 _KEY_ERROR = (
-    "没有 Serper API Key。请任选一种："
-    "① 设置环境变量 SERPER_API_KEY；"
-    "② 在 fitfeverwear-seo-tool/config.json 填 serper_api_key"
+    "没有可用的 SERP API Key。请任选一种："
+    "① 设置环境变量 SERPER_API_KEY 或 SERPBASE_API_KEY；"
+    "② 在 fitfeverwear-seo-tool/config.json 选 serp_provider 并填对应 Key"
 )
 
 
-def _api_key() -> str:
-    key = os.environ.get("SERPER_API_KEY", "").strip()
-    if key:
-        return key
+def _provider_key():
+    """读出当前启用的 SERP 数据源与对应的 API Key。
+
+    返回 (provider, name, api_key)；环境变量优先于 config.json。
+    """
     try:
         cfg = json.loads((core.BASE_DIR / "config.json").read_text(encoding="utf-8"))
     except OSError:
-        return ""
-    return (cfg.get("serper_api_key") or "").strip()
+        return "", "", ""
+    resolved = core.resolve_serp_config(cfg)
+    env_map = {"serper": "SERPER_API_KEY", "serpbase": "SERPBASE_API_KEY"}
+    env_key = os.environ.get(env_map[resolved["provider"]], "").strip()
+    key = env_key or resolved["api_key"]
+    return resolved["provider"], resolved["name"], key
 
 
 @mcp.tool()
@@ -63,13 +69,15 @@ def serper_dorks(seed: str, mode: str = "standard", competitor: str = "") -> dic
 
 @mcp.tool()
 def serper_search(query: str, gl: str = "us", hl: str = "en", num: int = 20) -> dict:
-    """查一次 Google SERP，返回自然结果 + People Also Ask。消耗 1 次 Serper 调用。"""
-    key = _api_key()
+    """查一次 Google SERP，返回自然结果 + People Also Ask。消耗 1 次搜索调用。"""
+    provider, provider_name, key = _provider_key()
     if not key:
         raise ValueError(_KEY_ERROR)
 
-    data = core.serp_search(query, key, gl=gl, hl=hl, num=num)
+    data = core.serp_search(query, key, gl=gl, hl=hl, num=num, provider=provider)
     return {
+        "provider": provider,
+        "provider_name": provider_name,
         "query": query,
         "cost": 1,
         "credits_left": data.get("credits"),
@@ -106,9 +114,9 @@ def serper_collect(
     """按检索式批量采集 SERP，返回全部结果（可选写入 Excel）。
 
     给 seed 就按 mode 自动展开检索式；给 queries（每行一条）则用自定义检索式。
-    一条检索式 = 一次 Serper 调用，跑之前先看 cost。
+    一条检索式 = 一次搜索调用，跑之前先看 cost。
     """
-    key = _api_key()
+    provider, provider_name, key = _provider_key()
     if not key:
         raise ValueError(_KEY_ERROR)
 
@@ -120,7 +128,7 @@ def serper_collect(
     else:
         raise ValueError("请给 seed 或 queries")
 
-    df = core.serp_collect(plan, key, gl=gl, hl=hl)
+    df = core.serp_collect(plan, key, gl=gl, hl=hl, provider=provider)
 
     written = ""
     if output:
@@ -130,6 +138,8 @@ def serper_collect(
         written = str(out)
 
     return {
+        "provider": provider,
+        "provider_name": provider_name,
         "queries": plan,
         "cost": len(plan),
         "rows": len(df),

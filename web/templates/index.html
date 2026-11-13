@@ -37,8 +37,8 @@
   <!-- ① 数据采集 -->
   <section id="tab-collect" class="panel active">
     <div class="card">
-      <h2>① 数据采集 <span class="tag">Serper.dev</span></h2>
-      <p class="hint">输入种子关键词，按检索模式展开成 Google 检索式（dorks），抓取自然结果 + People Also Ask，导出 Excel。<b>一条检索式 = 一次 Serper 调用</b>（免费额度 2500 次）。</p>
+    <h2>① 数据采集 <span class="tag" id="serp-tag">Google SERP</span></h2>
+    <p class="hint">输入种子关键词，按检索模式展开成 Google 检索式（dorks），抓取自然结果 + People Also Ask，导出 Excel。<b>一条检索式 = 一次搜索调用</b>（消耗所选数据源额度）。</p>
       <label>种子关键词<input id="collect-seed" placeholder="swimwear manufacturer low MOQ"></label>
       <div class="row">
         <label class="grow">检索模式
@@ -170,8 +170,18 @@
       <h2>⚙ 配置</h2>
       <p class="hint">API Key 仅保存在本机 config.json，不会上传。留空则不修改。</p>
 
-      <h3>Serper.dev（Google SERP）</h3>
-      <label>Serper API Key<input id="cfg-serper" type="password" placeholder="用于 ① 数据采集"></label>
+      <h3>Google SERP 数据源（① 数据采集）</h3>
+      <label>数据源
+        <select id="cfg-serp-provider">
+          <option value="serpbase">SerpBase（$3 起 / 额度不过期）</option>
+          <option value="serper">Serper.dev（2,500 次免费额度）</option>
+        </select>
+      </label>
+      <label class="key-field serp-key-field" data-serp-provider="serper">Serper.dev API Key
+        <input id="cfg-serper" type="password" placeholder="serper.dev 控制台获取"></label>
+      <label class="key-field serp-key-field" data-serp-provider="serpbase">SerpBase API Key
+        <input id="cfg-serpbase" type="password" placeholder="serpbase.dev 控制台获取"></label>
+      <p class="hint" id="cfg-serp-hint">切换数据源后请填写对应的 API Key。</p>
 
       <h3>AI 模型（③ 文章生成）</h3>
       <label>模型服务商

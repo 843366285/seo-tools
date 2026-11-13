@@ -16,6 +16,28 @@ const post = (url, body) =>
     body: JSON.stringify(body || {}),
   });
 
+// ---------- SERP 数据源（① 数据采集用哪家） ----------
+// 名单由后端 /api/config 下发；默认值保证前端单独打开时也能用
+let SERP_PROVIDERS = { serpbase: "SerpBase", serper: "Serper.dev" };
+let SERP_PROVIDER_NAME = "Google SERP";
+
+const SERP_HINTS = {
+  serpbase: "SerpBase：$3 / 10,000 次，额度永不过期，邮箱注册免绑卡。",
+  serper: "Serper.dev：注册即送 2,500 次免费额度。",
+};
+
+// 切换数据源：显示对应的 Key 输入框，并同步 ① 面板标签
+function syncSerpUI(provider) {
+  document.querySelectorAll(".serp-key-field").forEach((el) => {
+    el.classList.toggle("on", el.dataset.serpProvider === provider);
+  });
+  const hint = $("cfg-serp-hint");
+  if (hint) hint.textContent = SERP_HINTS[provider] || "";
+  SERP_PROVIDER_NAME = SERP_PROVIDERS[provider] || "Google SERP";
+  const tag = $("serp-tag");
+  if (tag) tag.textContent = SERP_PROVIDER_NAME;
+}
+
 // ---------- 标签页切换 ----------
 document.querySelectorAll(".tab").forEach((btn) => {
   btn.addEventListener("click", () => {
@@ -35,7 +57,9 @@ async function checkConfig() {
     const preset = (cfg.providers || {})[cfg.ai_provider] || {};
     const aiKeyName = preset.key || "deepseek_api_key";
     const need = [];
-    if (!cfg.serper_api_key) need.push("Serper");
+    const serpProv = cfg.serp_provider || "serpbase";
+    const serpKey = serpProv === "serpbase" ? cfg.serpbase_api_key : cfg.serper_api_key;
+    if (!serpKey) need.push(SERP_PROVIDERS[serpProv] || "SERP 数据源");
     if (!cfg[aiKeyName] && !cfg.deepseek_api_key) need.push(preset.name || "AI 模型");
     if (!cfg.wp_user) need.push("WordPress");
     if (need.length === 0) {
@@ -56,7 +80,9 @@ async function checkConfig() {
 let PROVIDER_PRESETS = {};
 
 const CONFIG_MAP = {
+  serp_provider: "cfg-serp-provider",
   serper_api_key: "cfg-serper",
+  serpbase_api_key: "cfg-serpbase",
   deepseek_api_key: "cfg-key-deepseek",
   u2_flash_api_key: "cfg-key-u2-flash",
   spark_x26_api_key: "cfg-key-spark-x2.6",
@@ -137,7 +163,8 @@ function updateAiHint() {
 function syncProviderUI(provider, opts = {}) {
   const presets = PROVIDER_PRESETS;
   const preset = presets[provider];
-  document.querySelectorAll(".key-field").forEach((el) => {
+  // 只处理 AI 模型的 Key 框（带 data-provider）；SERP 数据源的框由 syncSerpUI 管
+  document.querySelectorAll(".key-field[data-provider]").forEach((el) => {
     el.classList.toggle("on", el.dataset.provider === provider);
   });
   const baseEl = $("cfg-ds-base");
@@ -168,6 +195,8 @@ async function loadConfig() {
       if (cfg[k]) $(id).value = cfg[k];
     }
     $("cfg-provider").value = cfg.ai_provider || "deepseek";
+    if (cfg.serp_providers) SERP_PROVIDERS = cfg.serp_providers;
+    syncSerpUI(cfg.serp_provider || "serpbase");
     if (cfg.provider_models) PROVIDER_MODELS = cfg.provider_models;
     if (cfg.legacy_model_aliases) LEGACY_ALIASES = cfg.legacy_model_aliases;
     syncProviderUI($("cfg-provider").value);
@@ -185,6 +214,10 @@ function renderVersion(v) {
 
 $("cfg-provider").addEventListener("change", () => {
   syncProviderUI($("cfg-provider").value, { force: true });
+});
+
+$("cfg-serp-provider").addEventListener("change", (e) => {
+  syncSerpUI(e.target.value);
 });
 
 // ---------- ③ 标准说明书（SKILL.md）状态与预览 ----------
@@ -231,7 +264,9 @@ $("btn-skill-preview").addEventListener("click", () => {
 
 function collectConfigBody() {
   return {
+    serp_provider: $("cfg-serp-provider").value,
     serper_api_key: $("cfg-serper").value.trim(),
+    serpbase_api_key: $("cfg-serpbase").value.trim(),
     ai_provider: $("cfg-provider").value,
     deepseek_api_key: $("cfg-key-deepseek").value.trim(),
     u2_flash_api_key: $("cfg-key-u2-flash").value.trim(),
@@ -318,7 +353,7 @@ function renderCollectPlan(expanded) {
     plan.innerHTML = "";
     return;
   }
-  let html = `<p class="hint">将发起 ${expanded.length} 条检索式（消耗 Serper ${expanded.length} 次调用）：</p>`;
+  let html = `<p class="hint">将发起 ${expanded.length} 条检索式（消耗 ${SERP_PROVIDER_NAME} ${expanded.length} 次调用）：</p>`;
   html += `<table class="mini"><tr><th>通道</th><th>检索式</th></tr>`;
   for (const item of expanded) {
     html += `<tr><td>${escapeHtml(item.channel)}</td><td><code>${escapeHtml(item.query)}</code></td></tr>`;

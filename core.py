@@ -14,6 +14,15 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 SERPER_URL = "https://google.serper.dev/search"
+SERPBASE_URL = "https://api.serpbase.dev/google/search"
+
+# SERP 数据源：① 数据采集用哪家。改这个即改 ① 的调用方式与字段解析。
+# serpbase —— $3 起 / 额度不过期；serper —— 2500 次免费额度。
+SERP_PROVIDERS = {
+    "serpbase": "SerpBase",
+    "serper": "Serper.dev",
+}
+DEFAULT_SERP_PROVIDER = "serpbase"
 
 # 标准说明书（唯一事实来源）：③ 生成时的写作原则与文章结构都从这里读。
 # 改这个文件即改工具行为；文件缺失时回落到下方 DEFAULT_* 常量。
@@ -141,7 +150,36 @@ def resolve_ai_config(cfg):
 
 # ---------- SERP ----------
 
-def serp_search(query, api_key, gl="us", hl="en", num=20):
+def _norm_organic(items):
+    """把不同数据源的 organic 结果统一成 position/title/link/snippet。"""
+    out = []
+    for it in items or []:
+        if not isinstance(it, dict):
+            continue
+        out.append({
+            "position": it.get("position"),
+            "title": it.get("title") or "",
+            "link": it.get("link") or it.get("url") or "",
+            "snippet": it.get("snippet") or it.get("description") or "",
+        })
+    return out
+
+
+def _norm_paa(items):
+    """把不同数据源的 PAA 统一成 question/link/snippet。"""
+    out = []
+    for it in items or []:
+        if not isinstance(it, dict):
+            continue
+        out.append({
+            "question": it.get("question") or it.get("title") or "",
+            "link": it.get("link") or it.get("url") or "",
+            "snippet": it.get("snippet") or it.get("answer") or it.get("description") or "",
+        })
+    return out
+
+
+def _serper_search(query, api_key, gl, hl, num):
     resp = requests.post(
         SERPER_URL,
         headers={"X-API-KEY": api_key, "Content-Type": "application/json"},
@@ -149,7 +187,76 @@ def serp_search(query, api_key, gl="us", hl="en", num=20):
         timeout=30,
     )
     resp.raise_for_status()
-    return resp.json()
+    body = resp.json()
+    return {
+        "organic": _norm_organic(body.get("organic")),
+        "peopleAlsoAsk": _norm_paa(body.get("peopleAlsoAsk")),
+        "credits": body.get("credits"),
+    }
+
+
+def _serpbase_search(query, api_key, gl, hl, num):
+    resp = requests.post(
+        SERPBASE_URL,
+        headers={"X-API-Key": api_key, "Content-Type": "application/json"},
+        data=json.dumps({
+            "q": query, "gl": gl, "hl": hl, "num": num, "device": "pc",
+        }),
+        timeout=30,
+    )
+    resp.raise_for_status()
+    body = resp.json()
+    status = body.get("status")
+    # HTTP 200 不代表成功：SerpBase 用 status == 0 表示成功，失败的搜索不扣费
+    if status is not None and status not in (0, "0"):
+        raise RuntimeError(
+            f"SerpBase 返回失败（status={status}）: "
+            f"{body.get('message') or body.get('error') or '未知错误'}"
+        )
+    return {
+        "organic": _norm_organic(
+            body.get("organic") or body.get("organic_results")
+        ),
+        "peopleAlsoAsk": _norm_paa(
+            body.get("peopleAlsoAsk")
+            or body.get("people_also_ask")
+            or body.get("questions")
+        ),
+        "credits": body.get("credits_charged"),
+    }
+
+
+def serp_search(query, api_key, gl="us", hl="en", num=20, provider=None):
+    """调用所选 SERP 数据源，返回归一化结果。
+
+    返回 {"organic": [...], "peopleAlsoAsk": [...], "credits": ...}
+    下游（serp_collect）只认这个形状，新增数据源只需在此处适配。
+    """
+    provider = (provider or DEFAULT_SERP_PROVIDER).lower()
+    if provider == "serper":
+        return _serper_search(query, api_key, gl=gl, hl=hl, num=num)
+    if provider == "serpbase":
+        return _serpbase_search(query, api_key, gl=gl, hl=hl, num=num)
+    raise ValueError(
+        f"未知的 SERP 数据源: {provider}（可选: {', '.join(SERP_PROVIDERS)}）"
+    )
+
+
+def resolve_serp_config(cfg):
+    """按配置选出 SERP 数据源与对应的 API Key。
+
+    返回 {"provider", "name", "api_key", "key_field"}
+    """
+    provider = (cfg.get("serp_provider") or DEFAULT_SERP_PROVIDER).lower()
+    if provider not in SERP_PROVIDERS:
+        provider = DEFAULT_SERP_PROVIDER
+    key_field = "serpbase_api_key" if provider == "serpbase" else "serper_api_key"
+    return {
+        "provider": provider,
+        "name": SERP_PROVIDERS[provider],
+        "api_key": (cfg.get(key_field) or "").strip(),
+        "key_field": key_field,
+    }
 
 
 # ---------- Google 检索式（dorks） ----------
@@ -226,11 +333,11 @@ def describe_query(query):
     return "基础检索"
 
 
-def serp_collect(queries, api_key, gl="us", hl="en"):
+def serp_collect(queries, api_key, gl="us", hl="en", provider=None):
     """批量采集 SERP，返回 DataFrame（含 channel 列标明检索式通道）"""
     rows = []
     for q in queries:
-        data = serp_search(q, api_key, gl=gl, hl=hl)
+        data = serp_search(q, api_key, gl=gl, hl=hl, provider=provider)
         for r in data.get("organic", []):
             rows.append({
                 "query": q,

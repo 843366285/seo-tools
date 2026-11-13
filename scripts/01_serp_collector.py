@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """① SERP 采集器
 采集 Google 搜索结果 + People Also Ask，输出 Excel 原始数据表。
-数据源：Serper.dev（免费 2500 次）
+数据源：SerpBase / Serper.dev（由 config.json 的 serp_provider 决定）
 
 两种输入方式：
   --seed + --mode   自动把种子关键词展开成 Google 检索式（dorks）
@@ -14,12 +14,9 @@ import time
 from pathlib import Path
 
 import pandas as pd
-import requests
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 import core  # noqa: E402
-
-SERPER_URL = core.SERPER_URL
 
 
 def load_config():
@@ -29,22 +26,11 @@ def load_config():
     return json.loads(cfg_path.read_text(encoding="utf-8"))
 
 
-def search(query, api_key, gl="us", hl="en", num=20):
-    resp = requests.post(
-        SERPER_URL,
-        headers={"X-API-KEY": api_key, "Content-Type": "application/json"},
-        data=json.dumps({"q": query, "num": num, "gl": gl, "hl": hl}),
-        timeout=30,
-    )
-    resp.raise_for_status()
-    return resp.json()
-
-
-def collect(queries, api_key, gl="us", hl="en"):
+def collect(queries, api_key, gl="us", hl="en", provider=None):
     rows = []
     for q in queries:
         print(f"采集: {q}")
-        data = search(q, api_key, gl=gl, hl=hl)
+        data = core.serp_search(q, api_key, gl=gl, hl=hl, provider=provider)
         for r in data.get("organic", []):
             rows.append({
                 "query": q,
@@ -95,7 +81,10 @@ def main():
     if not queries:
         sys.exit("检索式为空")
 
-    print(f"共 {len(queries)} 条检索式（预计消耗 Serper {len(queries)} 次调用）：")
+    cfg = load_config()
+    serp = core.resolve_serp_config(cfg)
+
+    print(f"共 {len(queries)} 条检索式（预计消耗 {serp['name']} {len(queries)} 次调用）：")
     for q in queries:
         print(f"  [{core.describe_query(q)}] {q}")
 
@@ -103,12 +92,11 @@ def main():
         print("dry-run：未调用 API")
         return
 
-    cfg = load_config()
-    api_key = cfg.get("serper_api_key")
-    if not api_key:
-        sys.exit("config.json 缺少 serper_api_key，请去 https://serper.dev 注册")
+    if not serp["api_key"]:
+        site = "serpbase.dev" if serp["provider"] == "serpbase" else "serper.dev"
+        sys.exit(f"config.json 缺少 {serp['key_field']}，请去 {site} 注册")
 
-    df = collect(queries, api_key, gl=args.gl, hl=args.hl)
+    df = collect(queries, serp["api_key"], gl=args.gl, hl=args.hl, provider=serp["provider"])
     out = Path(args.output)
     out.parent.mkdir(parents=True, exist_ok=True)
     df.to_excel(out, index=False)
