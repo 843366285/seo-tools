@@ -93,6 +93,7 @@ const CONFIG_MAP = {
   wp_app_password: "cfg-wp-pwd",
   gsc_site_url: "cfg-gsc-site",
   gsc_credentials_path: "cfg-gsc-cred",
+  proxy: "cfg-proxy",
 };
 
 // 服务商 → 对应的 API Key 输入框
@@ -278,6 +279,7 @@ function collectConfigBody() {
     wp_app_password: $("cfg-wp-pwd").value.trim(),
     gsc_site_url: $("cfg-gsc-site").value.trim(),
     gsc_credentials_path: $("cfg-gsc-cred").value.trim(),
+    proxy: $("cfg-proxy").value.trim(),
   };
 }
 
@@ -327,6 +329,51 @@ $("btn-test-ai").addEventListener("click", async () => {
     btn.disabled = false;
     btn.textContent = "测试连接";
   }
+});
+
+// 通用配置连通性测试：点击按钮 → 调 /api/test-config → 状态位显示"是否通"
+async function testConfig(target, btnId, statusId, body) {
+  const btn = $(btnId);
+  const status = $(statusId);
+  btn.disabled = true;
+  btn.textContent = "测试中…";
+  status.className = "test-status";
+  status.textContent = "";
+  try {
+    const data = await post("/api/test-config", Object.assign({ target }, body));
+    status.className = "test-status ok";
+    status.textContent = "✓ " + (data.message || "连接成功");
+  } catch (e) {
+    status.className = "test-status err";
+    status.textContent = "✗ " + e.message;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "测试连接";
+  }
+}
+
+$("btn-test-serp").addEventListener("click", () => {
+  const provider = $("cfg-serp-provider").value;
+  const keyField = provider === "serpbase" ? "cfg-serpbase" : "cfg-serper";
+  testConfig("serp", "btn-test-serp", "serp-test-status", {
+    provider,
+    api_key: ($(keyField) || $("cfg-serpbase")).value.trim(),
+  });
+});
+
+$("btn-test-wp").addEventListener("click", () => {
+  testConfig("wordpress", "btn-test-wp", "wp-test-status", {
+    wp_url: $("cfg-wp-url").value.trim(),
+    wp_user: $("cfg-wp-user").value.trim(),
+    wp_app_password: $("cfg-wp-pwd").value.trim(),
+  });
+});
+
+$("btn-test-gsc").addEventListener("click", () => {
+  testConfig("gsc", "btn-test-gsc", "gsc-test-status", {
+    gsc_site_url: $("cfg-gsc-site").value.trim(),
+    gsc_credentials_path: $("cfg-gsc-cred").value.trim(),
+  });
 });
 
 // ---------- ① 数据采集 ----------

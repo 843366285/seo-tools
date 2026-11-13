@@ -108,6 +108,7 @@ CONFIG_KEYS = [
     "wp_app_password",
     "gsc_site_url",
     "gsc_credentials_path",
+    "proxy",
 ]
 
 SECRET_KEYS = (
@@ -259,6 +260,51 @@ def test_ai():
                         "base_url": base_url, "model": model, "reply": reply})
     except requests.RequestException as e:
         return jsonify({"ok": False, "error": f"连接失败: {e}"}), 400
+
+
+# ---------- 配置项连通性测试（SERP / WordPress / GSC） ----------
+
+@app.route("/api/test-config", methods=["POST"])
+def test_config():
+    """验证某项配置是否可用。target: serp | wordpress | gsc
+
+    优先用当前表单传入的值，缺失或脱敏（含 ****）时回落到已保存配置，
+    与 /api/test-ai 的行为保持一致。
+    """
+    cfg = load_config()
+    data = request.get_json(force=True)
+    target = (data.get("target") or "").lower()
+
+    if target == "serp":
+        provider = (data.get("provider") or core.resolve_serp_config(cfg)["provider"]).lower()
+        key_field = "serpbase_api_key" if provider == "serpbase" else "serper_api_key"
+        api_key = (data.get("api_key") or "").strip()
+        if "****" in api_key:
+            api_key = ""
+        if not api_key:
+            api_key = cfg.get(key_field) or ""
+        result = core.test_serp(provider, api_key)
+    elif target == "wordpress":
+        wp_url = (data.get("wp_url") or cfg.get("wp_url") or "").strip()
+        wp_user = (data.get("wp_user") or cfg.get("wp_user") or "").strip()
+        wp_pwd = (data.get("wp_app_password") or "").strip()
+        if "****" in wp_pwd:
+            wp_pwd = ""
+        if not wp_pwd:
+            wp_pwd = cfg.get("wp_app_password") or ""
+        result = core.test_wordpress(wp_url, wp_user, wp_pwd)
+    elif target == "gsc":
+        site_url = (data.get("gsc_site_url") or cfg.get("gsc_site_url") or "").strip()
+        cred_path = (
+            data.get("gsc_credentials_path")
+            or cfg.get("gsc_credentials_path")
+            or "gsc_credentials.json"
+        ).strip()
+        result = core.test_gsc(site_url, cred_path, core.proxy_from_config(cfg))
+    else:
+        return jsonify({"ok": False, "error": "未知的配置项"}), 400
+
+    return jsonify(result), (200 if result.get("ok") else 400)
 
 
 # ---------- 在线更新 ----------
@@ -421,6 +467,7 @@ def check_index():
             url=data.get("url", ""),
             site_url=cfg.get("gsc_site_url", ""),
             credentials_path=str(BASE_DIR / cfg.get("gsc_credentials_path", "gsc_credentials.json")),
+            proxies=core.proxy_from_config(cfg),
         )
         return jsonify({"ok": True, "result": result})
     except Exception as e:

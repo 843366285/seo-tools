@@ -11,6 +11,8 @@ import json
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).parent.parent))
+
 
 def load_config():
     cfg_path = Path(__file__).parent.parent / "config.json"
@@ -20,8 +22,7 @@ def load_config():
 
 
 def check_index(url, cfg):
-    from google.oauth2 import service_account
-    from googleapiclient.discovery import build
+    import core
 
     creds_path = (
         Path(__file__).parent.parent / cfg.get("gsc_credentials_path", "gsc_credentials.json")
@@ -29,24 +30,12 @@ def check_index(url, cfg):
     if not creds_path.exists():
         sys.exit(f"缺少 GSC 凭据文件：{creds_path}")
 
-    creds = service_account.Credentials.from_service_account_file(
+    return core.check_index(
+        url,
+        cfg.get("gsc_site_url", "sc-domain:fitfeverwear.com"),
         str(creds_path),
-        scopes=["https://www.googleapis.com/auth/webmasters.readonly"],
+        proxies=core.proxy_from_config(cfg),
     )
-    service = build("searchconsole", "v1", credentials=creds)
-    resp = (
-        service.urlInspection()
-        .index()
-        .inspect(
-            body={
-                "inspectionUrl": url,
-                "siteUrl": cfg.get("gsc_site_url", "sc-domain:fitfeverwear.com"),
-                "languageCode": "en",
-            }
-        )
-        .execute()
-    )
-    return resp["inspectionResult"]["indexStatusResult"]
 
 
 def main():

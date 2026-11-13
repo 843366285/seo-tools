@@ -603,23 +603,150 @@ def publish_article(title, content_md, wp_url, wp_user, wp_app_password,
 
 # ---------- 收录 ----------
 
-def check_index(url, site_url, credentials_path):
+def proxy_from_config(cfg):
+    """从配置读代理，返回 requests 可用的 proxies dict；留空返回 None（走系统代理/直连）。"""
+    raw = (cfg or {}).get("proxy", "").strip()
+    if not raw:
+        return None
+    if "://" not in raw:
+        raw = "http://" + raw
+    return {"http": raw, "https": raw}
+
+
+def _gsc_session(credentials_path, proxies=None):
+    """构造 Search Console 调用用的凭据 + requests session。
+
+    googleapiclient 默认用 httplib2 直连，在需要翻墙的网络里连不上 Google；
+    这里改用 google-auth 签 token + requests 发请求，代理（含系统代理）才能生效。
+    """
+    from google.auth.transport.requests import Request
     from google.oauth2 import service_account
-    from googleapiclient.discovery import build
 
     creds = service_account.Credentials.from_service_account_file(
         credentials_path,
         scopes=["https://www.googleapis.com/auth/webmasters.readonly"],
     )
-    service = build("searchconsole", "v1", credentials=creds)
-    resp = (
-        service.urlInspection()
-        .index()
-        .inspect(body={
-            "inspectionUrl": url,
-            "siteUrl": site_url,
-            "languageCode": "en",
-        })
-        .execute()
+    if not creds.valid:
+        refresh = requests.Session()
+        if proxies:
+            refresh.proxies.update(proxies)
+        creds.refresh(Request(session=refresh))
+    session = requests.Session()
+    if proxies:
+        session.proxies.update(proxies)
+    return creds, session
+
+
+def check_index(url, site_url, credentials_path, proxies=None):
+    creds, session = _gsc_session(credentials_path, proxies)
+    resp = session.post(
+        "https://searchconsole.googleapis.com/v1/urlInspection/index:inspect",
+        headers={"Authorization": f"Bearer {creds.token}"},
+        json={"inspectionUrl": url, "siteUrl": site_url, "languageCode": "en"},
+        timeout=30,
     )
-    return resp["inspectionResult"]["indexStatusResult"]
+    if resp.status_code in (403, 404):
+        raise RuntimeError(
+            f"Search Console 拒绝访问（HTTP {resp.status_code}）："
+            f"服务账号没有属性 {site_url} 的权限。请到 GSC 该属性的"
+            f"「设置 → 用户和权限」里把服务账号邮箱加为「用户」（阅读权限即可），"
+            f"并确认该属性已完成所有权验证。"
+        )
+    resp.raise_for_status()
+    return resp.json()["inspectionResult"]["indexStatusResult"]
+
+
+# ---------- 配置连通性测试 ----------
+# 供「⚙ 配置」页每项配置的「测试连接」按钮调用：用当前表单值（或已保存值）
+# 发一次最小请求，验证该项配置是否真的可用。统一返回 {"ok": bool, "message": str, ...}。
+
+def test_serp(provider, api_key, query="test", num=1):
+    """发一次最小搜索请求，验证 SERP 数据源连通性与 Key 有效性。
+
+    注意：这是一次真实调用，会消耗 1 次搜索额度（SerpBase 失败不扣费）。
+    """
+    provider = (provider or DEFAULT_SERP_PROVIDER).lower()
+    if provider not in SERP_PROVIDERS:
+        return {"ok": False, "error": f"未知的数据源: {provider}"}
+    if not api_key:
+        return {"ok": False, "error": "缺少 API Key，请先填写"}
+    try:
+        data = serp_search(query, api_key, provider=provider, num=num)
+    except requests.RequestException as e:
+        return {"ok": False, "error": f"连接失败: {e}"}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+    organic = len(data.get("organic") or [])
+    paa = len(data.get("peopleAlsoAsk") or [])
+    return {
+        "ok": True,
+        "provider": provider,
+        "name": SERP_PROVIDERS[provider],
+        "organic": organic,
+        "paa": paa,
+        "message": f"连接成功，返回 {organic} 条自然结果、{paa} 条 PAA",
+    }
+
+
+def test_wordpress(wp_url, wp_user, wp_app_password):
+    """验证 WordPress 站点可达且应用密码有效（只读请求，不发布任何内容）。"""
+    if not wp_url or not wp_user or not wp_app_password:
+        return {"ok": False, "error": "请先填写站点 URL、用户名与应用密码"}
+    base = wp_url.rstrip("/")
+    try:
+        r = requests.get(f"{base}/wp-json", timeout=15)
+    except requests.RequestException as e:
+        return {"ok": False, "error": f"无法连接站点: {e}"}
+    if r.status_code != 200:
+        return {"ok": False, "error": f"站点返回 HTTP {r.status_code}"}
+    creds = base64.b64encode(f"{wp_user}:{wp_app_password}".encode()).decode()
+    try:
+        r2 = requests.get(
+            f"{base}/wp-json/wp/v2/posts?per_page=1",
+            headers={"Authorization": f"Basic {creds}"},
+            timeout=15,
+        )
+    except requests.RequestException as e:
+        return {"ok": False, "error": f"接口请求失败: {e}"}
+    if r2.status_code == 401:
+        return {"ok": False, "error": "认证失败：用户名或应用密码不正确"}
+    if r2.status_code != 200:
+        return {"ok": False, "error": f"接口返回 HTTP {r2.status_code}: {r2.text[:200]}"}
+    return {"ok": True, "url": base, "message": "站点可达，凭据有效"}
+
+
+def test_gsc(site_url, credentials_path, proxies=None):
+    """验证 Search Console 凭据文件有效且能访问 API。"""
+    if not credentials_path:
+        return {"ok": False, "error": "未填写凭据文件路径"}
+    cred_file = Path(credentials_path)
+    if not cred_file.is_absolute():
+        cred_file = BASE_DIR / cred_file
+    if not cred_file.exists():
+        return {"ok": False, "error": f"找不到凭据文件: {cred_file}"}
+    if not site_url:
+        return {"ok": False, "error": "未填写站点 URL"}
+    try:
+        creds, session = _gsc_session(str(cred_file), proxies)
+        resp = session.get(
+            "https://searchconsole.googleapis.com/webmasters/v3/sites",
+            headers={"Authorization": f"Bearer {creds.token}"},
+            timeout=30,
+        )
+        resp.raise_for_status()
+        site_list = [s.get("siteUrl") for s in resp.json().get("siteEntry", [])]
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+    matched = site_url in site_list
+    if matched:
+        msg = "凭据有效，已匹配所填站点"
+    elif site_list:
+        msg = f"凭据有效，但账号下未找到所填站点（共 {len(site_list)} 个站点）"
+    else:
+        try:
+            email = json.loads(cred_file.read_text(encoding="utf-8")).get("client_email", "")
+        except Exception:
+            email = ""
+        hint = f"，请到 GSC 属性设置里把 {email} 加为「用户」" if email else ""
+        msg = f"凭据有效，但账号下暂无已授权站点{hint}"
+    return {"ok": True, "message": msg, "matched": matched, "sites": site_list}

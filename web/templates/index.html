@@ -170,50 +170,72 @@
       <h2>⚙ 配置</h2>
       <p class="hint">API Key 仅保存在本机 config.json，不会上传。留空则不修改。</p>
 
-      <h3>Google SERP 数据源（① 数据采集）</h3>
-      <label>数据源
-        <select id="cfg-serp-provider">
-          <option value="serpbase">SerpBase（$3 起 / 额度不过期）</option>
-          <option value="serper">Serper.dev（2,500 次免费额度）</option>
-        </select>
-      </label>
-      <label class="key-field serp-key-field" data-serp-provider="serper">Serper.dev API Key
-        <input id="cfg-serper" type="password" placeholder="serper.dev 控制台获取"></label>
-      <label class="key-field serp-key-field" data-serp-provider="serpbase">SerpBase API Key
-        <input id="cfg-serpbase" type="password" placeholder="serpbase.dev 控制台获取"></label>
-      <p class="hint" id="cfg-serp-hint">切换数据源后请填写对应的 API Key。</p>
-
-      <h3>AI 模型（③ 文章生成）</h3>
-      <label>模型服务商
-        <select id="cfg-provider">
-          <option value="deepseek">DeepSeek（deepseek-flash / v4-pro）</option>
-          <option value="u2-flash">云知声 U2-Flash</option>
-          <option value="spark-x2.6">讯飞星火 Spark X2.6</option>
-          <option value="custom">自定义（手动填写接口地址）</option>
-        </select>
-      </label>
-      <label class="key-field" data-provider="deepseek">DeepSeek API Key
-        <input id="cfg-key-deepseek" type="password" placeholder="platform.deepseek.com 获取"></label>
-      <label class="key-field" data-provider="u2-flash">U2-Flash API Key
-        <input id="cfg-key-u2-flash" type="password" placeholder="云知声 MaaS 平台获取"></label>
-      <label class="key-field" data-provider="spark-x2.6">星火 X2.6 API Key
-        <input id="cfg-key-spark-x2.6" type="password" placeholder="讯飞星辰 MaaS 平台获取"></label>
-      <label>Base URL<input id="cfg-ds-base" placeholder="选择上方模型后自动填入"></label>
-      <label>Model<input id="cfg-ds-model" placeholder="选择上方模型后自动填入"></label>
-      <div id="model-chips" class="chips"></div>
-      <p class="hint" id="cfg-ai-hint">选择模型服务商会自动填入接口地址，可自行修改。</p>
-      <div class="row">
-        <button id="btn-test-ai" type="button">测试连接</button>
+      <div class="config-group" data-group="serp">
+        <h3><span class="step-badge">1</span><span class="group-name">Google SERP 数据源</span><span class="group-tag">数据采集</span></h3>
+        <label>数据源
+          <select id="cfg-serp-provider">
+            <option value="serpbase">SerpBase（$3 起 / 额度不过期）</option>
+            <option value="serper">Serper.dev（2,500 次免费额度）</option>
+          </select>
+        </label>
+        <label class="key-field serp-key-field" data-serp-provider="serper">Serper.dev API Key
+          <input id="cfg-serper" type="password" placeholder="serper.dev 控制台获取"></label>
+        <label class="key-field serp-key-field" data-serp-provider="serpbase">SerpBase API Key
+          <input id="cfg-serpbase" type="password" placeholder="serpbase.dev 控制台获取"></label>
+        <p class="hint" id="cfg-serp-hint">切换数据源后请填写对应的 API Key。</p>
+        <div class="row">
+          <button id="btn-test-serp" type="button" title="将发起 1 次真实搜索以验证 Key（消耗 1 次额度）">测试连接</button>
+          <span id="serp-test-status" class="test-status"></span>
+        </div>
       </div>
 
-      <h3>WordPress</h3>
-      <label>站点 URL<input id="cfg-wp-url" placeholder="https://fitfeverwear.com"></label>
-      <label>用户名<input id="cfg-wp-user" placeholder="WordPress 用户名"></label>
-      <label>应用密码<input id="cfg-wp-pwd" type="password" placeholder="WordPress Application Password"></label>
+      <div class="config-group" data-group="ai">
+        <h3><span class="step-badge">2</span><span class="group-name">AI 模型</span><span class="group-tag">文章生成</span></h3>
+        <label>模型服务商
+          <select id="cfg-provider">
+            <option value="deepseek">DeepSeek（deepseek-flash / v4-pro）</option>
+            <option value="u2-flash">云知声 U2-Flash</option>
+            <option value="spark-x2.6">讯飞星火 Spark X2.6</option>
+            <option value="custom">自定义（手动填写接口地址）</option>
+          </select>
+        </label>
+        <label class="key-field" data-provider="deepseek">DeepSeek API Key
+          <input id="cfg-key-deepseek" type="password" placeholder="platform.deepseek.com 获取"></label>
+        <label class="key-field" data-provider="u2-flash">U2-Flash API Key
+          <input id="cfg-key-u2-flash" type="password" placeholder="云知声 MaaS 平台获取"></label>
+        <label class="key-field" data-provider="spark-x2.6">星火 X2.6 API Key
+          <input id="cfg-key-spark-x2.6" type="password" placeholder="讯飞星辰 MaaS 平台获取"></label>
+        <label>Base URL<input id="cfg-ds-base" placeholder="选择上方模型后自动填入"></label>
+        <label>Model<input id="cfg-ds-model" placeholder="选择上方模型后自动填入"></label>
+        <div id="model-chips" class="chips"></div>
+        <p class="hint" id="cfg-ai-hint">选择模型服务商会自动填入接口地址，可自行修改。</p>
+        <div class="row">
+          <button id="btn-test-ai" type="button">测试连接</button>
+        </div>
+      </div>
 
-      <h3>Google Search Console</h3>
-      <label>站点 URL<input id="cfg-gsc-site" placeholder="sc-domain:fitfeverwear.com"></label>
-      <label>凭据文件<input id="cfg-gsc-cred" placeholder="gsc_credentials.json"></label>
+      <div class="config-group" data-group="wp">
+        <h3><span class="step-badge">3</span><span class="group-name">WordPress</span><span class="group-tag">发布</span></h3>
+        <label>站点 URL<input id="cfg-wp-url" placeholder="https://fitfeverwear.com"></label>
+        <label>用户名<input id="cfg-wp-user" placeholder="WordPress 用户名"></label>
+        <label>应用密码<input id="cfg-wp-pwd" type="password" placeholder="WordPress Application Password"></label>
+        <div class="row">
+          <button id="btn-test-wp" type="button">测试连接</button>
+          <span id="wp-test-status" class="test-status"></span>
+        </div>
+      </div>
+
+      <div class="config-group" data-group="gsc">
+        <h3><span class="step-badge">4</span><span class="group-name">Google Search Console</span><span class="group-tag">收录检查</span></h3>
+        <label>站点 URL<input id="cfg-gsc-site" placeholder="sc-domain:fitfeverwear.com"></label>
+        <label>凭据文件<input id="cfg-gsc-cred" placeholder="gsc_credentials.json"></label>
+        <label>代理（可选）<input id="cfg-proxy" placeholder="http://127.0.0.1:7897，留空走系统代理"></label>
+        <p class="hint">访问 Google 需要代理时填写，例如 http://127.0.0.1:7897；留空则使用系统代理或直连。</p>
+        <div class="row">
+          <button id="btn-test-gsc" type="button">测试连接</button>
+          <span id="gsc-test-status" class="test-status"></span>
+        </div>
+      </div>
 
       <div class="row">
         <button id="btn-save-config" class="primary">保存配置</button>
