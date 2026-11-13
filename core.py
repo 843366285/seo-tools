@@ -637,7 +637,22 @@ def _gsc_session(credentials_path, proxies=None):
     return creds, session
 
 
+def _normalize_site_url(site_url):
+    """把 GSC 属性标识归一化为 API 要求的格式。
+
+    URL 前缀属性在 Search Console API 里必须以 / 结尾（https://example.com/），
+    漏掉结尾斜杠会返回 403；sc-domain: 域名属性保持原样。
+    """
+    url = (site_url or "").strip()
+    if not url or url.startswith("sc-domain:"):
+        return url
+    if url.startswith("http") and not url.endswith("/"):
+        return url + "/"
+    return url
+
+
 def check_index(url, site_url, credentials_path, proxies=None):
+    site_url = _normalize_site_url(site_url)
     creds, session = _gsc_session(credentials_path, proxies)
     resp = session.post(
         "https://searchconsole.googleapis.com/v1/urlInspection/index:inspect",
@@ -717,6 +732,7 @@ def test_wordpress(wp_url, wp_user, wp_app_password):
 
 def test_gsc(site_url, credentials_path, proxies=None):
     """验证 Search Console 凭据文件有效且能访问 API。"""
+    site_url = _normalize_site_url(site_url)
     if not credentials_path:
         return {"ok": False, "error": "未填写凭据文件路径"}
     cred_file = Path(credentials_path)

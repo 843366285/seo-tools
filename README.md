@@ -242,7 +242,9 @@ git checkout dev     # 切回开发线
 
 该文件已在 `.gitignore` 中，不会传到 GitHub。
 
-**属性类型**：`gsc_site_url` 填 `https://fitfeverwear.com` 表示「URL 前缀」属性（用 HTML 标签或 HTML 文件验证所有权）；填 `sc-domain:fitfeverwear.com` 表示「域名」属性（用 DNS TXT 验证）。两者互斥，只能选一种，且必须与 GSC 里实际添加的属性一致，否则接口会返回 403。
+**属性类型**：`gsc_site_url` 填 `https://fitfeverwear.com/` 表示「URL 前缀」属性（用 HTML 标签或 HTML 文件验证所有权，**API 支持**）；填 `sc-domain:fitfeverwear.com` 表示「域名」属性（用 DNS TXT 验证）。两者互斥，只能选一种，且必须与 GSC 里实际添加的属性一致，否则接口会返回 403。
+
+**结尾斜杠**：URL 前缀属性在 Search Console API 里必须写成 `https://fitfeverwear.com/`（结尾带 `/`），漏掉结尾斜杠会返回 403。工具会自动补全结尾斜杠，配置里写不带斜杠的 `https://fitfeverwear.com` 也能正常工作。
 
 **代理（需翻墙时必填）**：Search Console API 在直连 Google 被阻断的网络里会超时（表现为 `WinError 10060`）。工具已改用 `requests` 发请求以支持代理，在「⚙ 配置」页 GSC 分组里的「代理」填 `http://127.0.0.1:7897`（clash-verge 混合端口）即可；留空则走系统代理或直连。若服务账号邮箱未被加为属性用户，接口会返回 403，此时「测试连接」会提示完整的邮箱地址。
 
