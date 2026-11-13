@@ -23,6 +23,14 @@ body {
   line-height: 1.6;
 }
 
+/* 顶栏 + 标签页整体吸顶，滚动时浮动固定 */
+.header-wrap {
+  position: sticky;
+  top: 0;
+  z-index: 100;
+  box-shadow: 0 2px 8px rgba(0,0,0,.08);
+}
+
 /* 顶栏 */
 .topbar {
   background: linear-gradient(135deg, #1e3a8a 0%, #2563eb 100%);
@@ -66,6 +74,20 @@ body {
 }
 .btn-ghost:hover:not(:disabled) { background: rgba(255,255,255,.3); }
 .btn-ghost:disabled { opacity: .6; cursor: default; }
+
+/* 检测到更新时点亮：醒目琥珀色 + 脉冲光晕 */
+.btn-ghost.has-update {
+  background: #fbbf24;
+  border-color: #f59e0b;
+  color: #1f2937;
+  font-weight: 700;
+  animation: update-pulse 1.6s ease-in-out infinite;
+}
+.btn-ghost.has-update:hover:not(:disabled) { background: #fcd34d; }
+@keyframes update-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(251, 191, 36, .55); }
+  50% { box-shadow: 0 0 0 8px rgba(251, 191, 36, 0); }
+}
 .dot { width: 8px; height: 8px; border-radius: 50%; background: #fbbf24; }
 .status.ok .dot { background: #4ade80; }
 .status.err .dot { background: #f87171; }

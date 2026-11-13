@@ -583,6 +583,28 @@ function verText(v) {
   return v && v.short ? `v${v.short}` : "未知版本";
 }
 
+// 根据检测结果设置按钮外观：有更新则点亮，无更新恢复原样
+function renderUpdateButton(d) {
+  const btn = $("btn-check-update");
+  if (d && d.supported && d.ok && d.behind > 0) {
+    btn.classList.add("has-update");
+    btn.textContent = `发现 ${d.behind} 个新提交`;
+  } else {
+    btn.classList.remove("has-update");
+    btn.textContent = "检查更新";
+  }
+}
+
+// 静默检测：后台跑一次 /api/update，只更新按钮亮灯状态，不弹窗打扰
+async function silentUpdateCheck() {
+  try {
+    const d = await api("/api/update");
+    renderUpdateButton(d);
+  } catch (e) {
+    // 网络/Git 不可用时静默忽略，保持按钮原样
+  }
+}
+
 async function checkUpdate() {
   const btn = $("btn-check-update");
   btn.disabled = true;
@@ -590,14 +612,15 @@ async function checkUpdate() {
   try {
     const d = await api("/api/update");
     renderUpdateCheck(d);
+    renderUpdateButton(d);
   } catch (e) {
     showModal("✗ 检查失败", `
       <p>${escapeHtml(e.message)}</p>
       <p class="hint">请确认能访问 GitHub，且本机已安装 Git。</p>
     `, false);
+    renderUpdateButton(null);
   } finally {
     btn.disabled = false;
-    btn.textContent = "检查更新";
   }
 }
 
@@ -733,3 +756,4 @@ document.addEventListener("keydown", (e) => {
 checkConfig();
 loadConfig();
 loadSkillStatus();
+silentUpdateCheck();
