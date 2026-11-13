@@ -2,6 +2,9 @@
 config.json
 gsc_credentials.json
 
+# GSC 所有权验证文件（需放在站点根目录，不入库）
+google*.html
+
 # 运行产物
 data/
 __pycache__/
