@@ -18,7 +18,8 @@ Produce English content for the US market that ranks on Google and drives qualif
 - **Brand**: fitfeverwear
 - **Market**: United States (English)
 - **Goal**: Google exposure — rankings → impressions → clicks → traffic → leads
-- **Content forms**: articles (primary); images/videos later
+- **Site**: fitfeverwear.com — WordPress 站，定位为**承接 SEO 流量、以订单/询盘为目标**的内容站（不是品牌展示站）
+- **Content forms**: articles (primary); podcast（站点已有播客板块，待整理）; images/videos later
 - **[待确认]** 具体产品线、MOQ、价格区间、认证、交付能力、主要竞品
 
 ## Operating principles
@@ -29,6 +30,7 @@ Produce English content for the US market that ranks on Google and drives qualif
 4. Write helpful, expert content — no keyword stuffing.
 5. Every article must have: keyword in title, FAQ, internal link, CTA.
 6. Verify indexing and rankings after publishing; record results.
+7. **内容重心：产品质量标准与售后服务。** 这两项是品牌差异化的核心，但「一般搜索上没有具体表现」——要把它转译成读者真会搜、能判断的问题（例如「怎么判断泳装面料耐不耐氯」「泳装起球变形的售后标准是什么」），而不是空泛自夸。可信度段落优先写这类可核查的标准与流程。
 
 ## Workflow
 
@@ -82,6 +84,10 @@ Produce English content for the US market that ranks on Google and drives qualif
 - "In today's fast-paced world" 式空泛开头
 - 未经证实的 MOQ、价格、认证、交期
 
+**播客（podcast）**
+
+站点已有播客板块，需要整理。当前流水线只产出文章，播客不单独生成；但**选题与文章共用同一个选题池**——已评分的 P1 选题可延伸为播客脚本，素材直接复用文章里的真实评论与 FAQ。
+
 ### Step 4 — Human review (人工负责)
 
 生成后逐项确认（工具的「人工核查清单」与此一致）：
@@ -103,7 +109,7 @@ Never publish unchecked AI output.
 
 - Tool: `scripts/04_wp_publisher.py`
 - Status: `draft` first → `publish` after review
-- Target: fitfeverwear.com (需先续费域名/换服务器)
+- Target: fitfeverwear.com（域名续费中、服务器待切换；就绪前一律先发 draft）
 
 ### Step 6 — Verify
 
@@ -134,5 +140,6 @@ Never publish unchecked AI output.
 
 ## Version
 
+- v0.3 — 2026-11-13 补站点定位（承接 SEO 流量、以订单为目标）、内容重心（产品质量标准与售后服务）、播客形式；域名状态改为「续费中」
 - v0.2 — 2026-11-12 写作框架升级为「关键词 + 真实评论 + 产品」三者结合；本文件改为工具运行时读取
 - v0.1 — 2026-11-11 初版，待确认业务细节后完善

@@ -223,11 +223,23 @@ git checkout dev     # 切回开发线
 
 ## ⚠️ 前置条件
 
-**fitfeverwear.com 当前域名过期、未续费**（原话："还有过期了，没有续费，想换新的服务器"）。
+**fitfeverwear.com 域名正在续费、服务器待切换**（2026-11-12 进展：已确认续费，wp-admin 凭据已发出）。
 
-发布前需要先解决：
-1. 续费域名 + 换服务器；或
-2. 先用测试 WordPress 站（或 zjsouthhome.com）跑通流程，上线后再切换。
+发布前需要落实：
+
+1. **域名 + 服务器**：续费完成、服务器切换到位
+2. **WordPress 凭据**：后台 → 用户 → 个人资料 → 应用密码，填进「⚙ 配置」页的 `wp_user` / `wp_app_password`
+3. **Google Search Console 凭据**：见下节 4 步
+4. 以上就绪前一律先发 `draft`，不要 `publish`
+
+### Google Search Console 凭据（4 步，免费）
+
+1. **Google Cloud Console** 建项目 → 启用 **Search Console API**
+2. **IAM → 服务账号 → 创建密钥（JSON）**，下载后放到项目根目录并改名 `gsc_credentials.json`
+3. 记下服务账号邮箱（形如 `xxx@xxx.iam.gserviceaccount.com`）
+4. **Google Search Console → 设置 → 用户和权限**，把那个邮箱加为属性用户
+
+该文件已在 `.gitignore` 中，不会传到 GitHub。
 
 ## 注意事项
 
@@ -238,9 +250,23 @@ git checkout dev     # 切回开发线
 
 ## 后续迭代方向
 
+**数据源扩展**
+
+- **GA4**（Google Analytics Data API）—— 流量、来源、落地页、转化漏斗
+- **WooCommerce 订单数据** —— 哪些产品真正产生销售和利润
+- **多平台 SERP**（SerpApi：Facebook / Instagram / TikTok / 百度 / 必应）
+
+**报告与运营**
+
+- 周报 / 月报自动化（GSC + GA4 + 订单，自然周 / 月各一份）
+- 数据回流（GA4 + GSC → 淘汰无转化选题）
+- 网站技术健康监控（PSI / CWV / 404 / Schema）
+
+**其他**
+
+- 数据服务化（按条数订阅、配额计费）
 - 评论驱动选题（接入 Reddit / 什么值得买 / 小红书评论）
-- 多站点/多品牌配置
-- 数据回流（GA + GSC → 淘汰无转化选题）
+- 多站点 / 多品牌配置
 - 打包成单个 `.exe`（PyInstaller）
 
 ## ⚠️ 打不开？先看这里
