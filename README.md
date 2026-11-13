@@ -47,6 +47,13 @@ pip install -r requirements.txt
 # 2. 双击 start-desktop.bat（桌面窗口）或 start.bat（浏览器）
 ```
 
+依赖建议装在**项目内虚拟环境**里——MCP 服务固定用它的解释器，不依赖全局 Python 装了什么：
+
+```bash
+python -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
 首次使用需在「⚙ 配置」页填入 API Key（仅保存在本机 config.json）。
 
 ### 方式二：命令行（给技术用）
@@ -91,12 +98,12 @@ python scripts/05_gsc_checker.py --url "https://fitfeverwear.com/your-article"
 `serper_collect`（批量采集，可写 Excel）。逻辑复用 `core.py`，与桌面工具同一套。
 
 ```bash
-# Claude Code
-claude mcp add fitfeverwear-serper -- python D:/VibeCoding/HUDAN/fitfeverwear-seo-tool/mcp-server/server.py
+# Claude Code（用项目内 venv 的解释器）
+claude mcp add fitfeverwear-serper -- D:/VibeCoding/HUDAN/fitfeverwear-seo-tool/.venv/Scripts/python.exe D:/VibeCoding/HUDAN/fitfeverwear-seo-tool/mcp-server/server.py
 
 # Codex CLI：编辑 ~/.codex/config.toml
 # [mcp_servers.fitfeverwear-serper]
-# command = "python"
+# command = "D:/VibeCoding/HUDAN/fitfeverwear-seo-tool/.venv/Scripts/python.exe"
 # args = ["D:/VibeCoding/HUDAN/fitfeverwear-seo-tool/mcp-server/server.py"]
 ```
 
@@ -108,6 +115,7 @@ claude mcp add fitfeverwear-serper -- python D:/VibeCoding/HUDAN/fitfeverwear-se
 fitfeverwear-seo-tool/
 ├── README.md                      # 本文件
 ├── requirements.txt               # Python 依赖
+├── .venv/                         # 项目虚拟环境（MCP 服务固定用它，不入库）
 ├── config.example.json            # 配置模板（复制为 config.json 填密钥）
 ├── app.py                         # Flask 后端 + Web UI（桌面应用）
 ├── desktop.py                     # pywebview 桌面启动器

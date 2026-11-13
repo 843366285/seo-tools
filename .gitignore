@@ -6,3 +6,4 @@ gsc_credentials.json
 data/
 __pycache__/
 *.pyc
+.venv/

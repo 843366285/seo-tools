@@ -18,8 +18,8 @@
 
 按顺序读取，不用重复填：
 
-1. 环境变量 `SERPER_API_KEY`
-2. `../config.json` 的 `serper_api_key`（和桌面工具共用）
+1. 环境变量 `SERPER_API_KEY` / `SERPBASE_API_KEY`
+2. `../config.json` 的 `serp_provider` + 对应的 `serper_api_key` / `serpbase_api_key`（和桌面工具共用）
 
 ## 启动
 
@@ -27,14 +27,22 @@
 python mcp-server/server.py
 ```
 
-依赖：`pip install -r requirements.txt`（已含 `mcp>=1.2,<2`）。
+依赖：装在项目内 venv 里（已含 `mcp>=1.2,<2`）：
+
+```bash
+python -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+下面的示例都用这个 venv 的解释器（`.venv/Scripts/python.exe`），
+避免依赖全局 Python 碰巧装了什么。
 
 ## 接入 Claude Code
 
 命令行添加：
 
 ```bash
-claude mcp add fitfeverwear-serper -- python D:/VibeCoding/HUDAN/fitfeverwear-seo-tool/mcp-server/server.py
+claude mcp add fitfeverwear-serper -- D:/VibeCoding/HUDAN/fitfeverwear-seo-tool/.venv/Scripts/python.exe D:/VibeCoding/HUDAN/fitfeverwear-seo-tool/mcp-server/server.py
 ```
 
 或写进项目根目录的 `.mcp.json`：
@@ -43,7 +51,7 @@ claude mcp add fitfeverwear-serper -- python D:/VibeCoding/HUDAN/fitfeverwear-se
 {
   "mcpServers": {
     "fitfeverwear-serper": {
-      "command": "python",
+      "command": "D:/VibeCoding/HUDAN/fitfeverwear-seo-tool/.venv/Scripts/python.exe",
       "args": ["D:/VibeCoding/HUDAN/fitfeverwear-seo-tool/mcp-server/server.py"]
     }
   }
@@ -56,14 +64,14 @@ claude mcp add fitfeverwear-serper -- python D:/VibeCoding/HUDAN/fitfeverwear-se
 
 ```toml
 [mcp_servers.fitfeverwear-serper]
-command = "python"
+command = "D:/VibeCoding/HUDAN/fitfeverwear-seo-tool/.venv/Scripts/python.exe"
 args = ["D:/VibeCoding/HUDAN/fitfeverwear-seo-tool/mcp-server/server.py"]
 ```
 
 或用命令行：
 
 ```bash
-codex mcp add fitfeverwear-serper -- python D:/VibeCoding/HUDAN/fitfeverwear-seo-tool/mcp-server/server.py
+codex mcp add fitfeverwear-serper -- D:/VibeCoding/HUDAN/fitfeverwear-seo-tool/.venv/Scripts/python.exe D:/VibeCoding/HUDAN/fitfeverwear-seo-tool/mcp-server/server.py
 ```
 
 改完重启客户端，用 `claude mcp list` / `codex mcp list` 确认已挂上。
