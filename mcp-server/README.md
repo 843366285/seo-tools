@@ -8,8 +8,8 @@
 | 工具 | 作用 | 是否消耗额度 |
 |---|---|---|
 | `serper_dorks(seed, mode, competitor)` | 把种子词展开成 Google 检索式，返回通道名 + 条数 | 否 |
-| `serper_search(query, gl, hl, num)` | 查一次 SERP，返回自然结果 + People Also Ask | 1 次调用 |
-| `serper_collect(seed/mode/competitor 或 queries, output)` | 批量采集，返回全部结果，可选写 Excel | 每条检索式 1 次 |
+| `serper_search(query, gl, hl, num, provider)` | 查一次 SERP，返回自然结果 + People Also Ask | 1 次调用 |
+| `serper_collect(seed/mode/competitor 或 queries, output, provider)` | 批量采集，返回全部结果，可选写 Excel | 每条检索式 1 次 |
 
 `mode` 三档：`plain`（1 条）/ `standard`（5 条）/ `deep`（9 条，需竞品域名）。
 **跑 `serper_collect` 前先调 `serper_dorks` 看 cost**，一条检索式 = 一次 Serper 调用。
@@ -20,6 +20,10 @@
 
 1. 环境变量 `SERPER_API_KEY` / `SERPBASE_API_KEY`
 2. `../config.json` 的 `serp_provider` + 对应的 `serper_api_key` / `serpbase_api_key`（和桌面工具共用）
+
+`serper_search` / `serper_collect` 另有一个可选的 `provider` 参数（`serpbase` / `serper`）：
+**传了就按传的走，不传才回落到 `config.json` 的 `serp_provider`**。想在同一次会话里混用两家时用它。
+Key 仍然只从上面两个来源读，且只读所选那家对应的那个字段——不会串用别家的 Key。
 
 ## 启动
 
