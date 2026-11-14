@@ -10,3 +10,7 @@ data/
 __pycache__/
 *.pyc
 .venv/
+
+# 文档只保留对外交付的 docx；docs 下的 md 文档不入库（本地保留）
+docs/**
+!docs/*.docx
