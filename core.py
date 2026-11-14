@@ -661,11 +661,16 @@ def check_index(url, site_url, credentials_path, proxies=None):
         timeout=30,
     )
     if resp.status_code in (403, 404):
+        try:
+            detail = resp.json().get("error", {}).get("message", "")
+        except Exception:
+            detail = ""
         raise RuntimeError(
             f"Search Console 拒绝访问（HTTP {resp.status_code}）："
-            f"服务账号没有属性 {site_url} 的权限。请到 GSC 该属性的"
-            f"「设置 → 用户和权限」里把服务账号邮箱加为「用户」（阅读权限即可），"
-            f"并确认该属性已完成所有权验证。"
+            f"服务账号没有属性 {site_url} 的权限，或检查的 URL 不属于该属性。"
+            + (f" Google 返回：{detail}" if detail else "")
+            + " 请到 GSC 该属性的「设置 → 用户和权限」里把服务账号邮箱加为「用户」"
+              "（阅读权限即可），并确认该属性已完成所有权验证。"
         )
     resp.raise_for_status()
     return resp.json()["inspectionResult"]["indexStatusResult"]
