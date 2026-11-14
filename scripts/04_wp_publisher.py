@@ -8,34 +8,14 @@
 import argparse
 import base64
 import json
-import re
 import sys
 from pathlib import Path
 
 import requests
 
-
-def md_to_html(md_text):
-    """极简 Markdown → HTML（标题/段落/列表/链接/粗体）"""
-    html = md_text
-    html = re.sub(r"^### (.+)$", r"<h3>\1</h3>", html, flags=re.M)
-    html = re.sub(r"^## (.+)$", r"<h2>\1</h2>", html, flags=re.M)
-    html = re.sub(r"^# (.+)$", r"<h1>\1</h1>", html, flags=re.M)
-    html = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", html)
-    html = re.sub(r"\[(.+?)\]\((.+?)\)", r'<a href="\2">\1</a>', html)
-
-    out = []
-    for line in html.split("\n"):
-        stripped = line.strip()
-        if not stripped:
-            continue
-        if stripped.startswith(("<h", "<ul", "<li")):
-            out.append(line)
-        elif stripped.startswith("- "):
-            out.append(f"<li>{stripped[2:]}</li>")
-        else:
-            out.append(f"<p>{stripped}</p>")
-    return "\n".join(out)
+# 复用 core 的完整 Markdown → HTML（表格/引用/图片/有序列表/嵌套列表）
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from core import md_to_html
 
 
 def load_config():
@@ -45,12 +25,17 @@ def load_config():
     return json.loads(cfg_path.read_text(encoding="utf-8"))
 
 
-def publish(title, content_html, cfg, status="draft", category_id=None):
+def publish(title, content_html, cfg, status="draft", category_id=None,
+            jsonld_scripts=None):
+    """发布到 WordPress。jsonld_scripts 会拼在正文最前面。"""
     wp_url = cfg["wp_url"].rstrip("/") + "/wp-json/wp/v2/posts"
     creds = base64.b64encode(
         f"{cfg['wp_user']}:{cfg['wp_app_password']}".encode()
     ).decode()
-    payload = {"title": title, "content": content_html, "status": status}
+    content = content_html
+    if jsonld_scripts:
+        content = "\n".join(jsonld_scripts) + "\n" + content
+    payload = {"title": title, "content": content, "status": status}
     if category_id:
         payload["categories"] = [category_id]
     resp = requests.post(
@@ -69,6 +54,7 @@ def main():
     parser.add_argument("--title", default=None, help="标题（默认取文件首行）")
     parser.add_argument("--status", default="draft", choices=["draft", "publish"])
     parser.add_argument("--category-id", type=int, default=None)
+    parser.add_argument("--url", default=None, help="文章前台 URL（用于生成 JSON-LD）")
     args = parser.parse_args()
 
     cfg = load_config()
@@ -77,9 +63,19 @@ def main():
 
     md = Path(args.file).read_text(encoding="utf-8")
     title = args.title or md.split("\n")[0].lstrip("# ").strip()
-    content_html = md_to_html(md)
+    content_html = md_to_html(md, strip_h1=True)
 
-    result = publish(title, content_html, cfg, status=args.status, category_id=args.category_id)
+    # 有 URL 时自动生成 Article/FAQ/Breadcrumb 结构化数据
+    jsonld_scripts = None
+    if args.url:
+        from core import build_jsonld
+        built = build_jsonld(title, md, args.url, site_url=cfg.get("wp_url"))
+        jsonld_scripts = built.get("scripts")
+        if jsonld_scripts:
+            print(f"已附加 {len(jsonld_scripts)} 个 JSON-LD 脚本")
+
+    result = publish(title, content_html, cfg, status=args.status,
+                     category_id=args.category_id, jsonld_scripts=jsonld_scripts)
     print(f"已发布：{result['link']}")
     print(f"状态：{result['status']}")
 

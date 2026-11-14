@@ -30,11 +30,14 @@ def collect(queries, api_key, gl="us", hl="en", provider=None):
     rows = []
     for q in queries:
         print(f"采集: {q}")
+        platform = core.describe_platform(q)
         data = core.serp_search(q, api_key, gl=gl, hl=hl, provider=provider)
         for r in data.get("organic", []):
             rows.append({
                 "query": q,
                 "channel": core.describe_query(q),
+                "platform": platform,
+                "on_channel": core.is_on_channel(r.get("link", ""), platform),
                 "type": "organic",
                 "position": r.get("position"),
                 "title": r.get("title", ""),
@@ -45,6 +48,8 @@ def collect(queries, api_key, gl="us", hl="en", provider=None):
             rows.append({
                 "query": q,
                 "channel": core.describe_query(q),
+                "platform": platform,
+                "on_channel": True,
                 "type": "PAA",
                 "position": None,
                 "title": paa.get("question", ""),
@@ -66,6 +71,11 @@ def main():
         help="--seed 的检索式展开模式（默认 standard）",
     )
     parser.add_argument("--competitor", help="竞品域名，deep 模式下追加 related: 检索式")
+    parser.add_argument(
+        "--channels",
+        default=None,
+        help="采集渠道，逗号分隔：google,facebook,reddit,quora（默认 google,reddit,quora）",
+    )
     parser.add_argument("--dry-run", action="store_true", help="只打印检索式，不调用 API")
     parser.add_argument("--output", default="data/serp_raw.xlsx")
     parser.add_argument("--gl", default="us", help="Google 国家/地区代码")
@@ -75,7 +85,12 @@ def main():
     if args.queries:
         queries = args.queries
     elif args.seed:
-        queries = core.build_dork_queries(args.seed, mode=args.mode, competitor=args.competitor)
+        channels = None
+        if args.channels:
+            channels = [c for c in args.channels.split(",") if c.strip()]
+        queries = core.build_dork_queries(
+            args.seed, mode=args.mode, competitor=args.competitor, channels=channels
+        )
     else:
         sys.exit("请用 --seed 或 --queries 指定检索词")
     if not queries:
@@ -101,6 +116,12 @@ def main():
     out.parent.mkdir(parents=True, exist_ok=True)
     df.to_excel(out, index=False)
     print(f"已保存 {len(df)} 条 → {out}")
+    # 社交渠道经过 site: 校验，报告站外噪音量（不影响已保存数据）
+    if "on_channel" in df.columns and len(df):
+        org = df[df["type"] == "organic"]
+        off = int((~org["on_channel"].fillna(True).astype(bool)).sum())
+        if off:
+            print(f"提示：{off}/{len(org)} 条 organic 结果为站外结果（on_channel=False），评分时会自动剔除")
 
 
 if __name__ == "__main__":

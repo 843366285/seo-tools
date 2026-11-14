@@ -18,6 +18,9 @@
     </div>
   </div>
   <div class="topbar-right">
+    <button id="btn-setup" class="btn-setup" type="button" hidden title="F3/F4 还没接通的外部输入，点击看详情">
+      <span id="btn-setup-num">0</span> 项待接入
+    </button>
     <span id="config-status" class="status"><span class="dot"></span>检查配置中…</span>
     <button id="btn-check-update" class="btn-ghost" type="button">检查更新</button>
   </div>
@@ -29,7 +32,9 @@
   <button class="tab" data-tab="generate">③ 文章生成</button>
   <button class="tab" data-tab="publish">④ 发布 WordPress</button>
   <button class="tab" data-tab="index">⑤ 收录检查</button>
-  <button class="tab" data-tab="files">⑥ 文件</button>
+  <button class="tab" data-tab="quality">⑥ 质量与技术检查</button>
+  <button class="tab" data-tab="placements">⑧ 渠道投放</button>
+  <button class="tab" data-tab="files">⑦ 文件</button>
   <button class="tab" data-tab="config">⚙ 配置</button>
 </nav>
 </div>
@@ -46,13 +51,21 @@
         <label class="grow">检索模式
           <select id="collect-mode">
             <option value="plain">基础（仅原词，1 次调用）</option>
-            <option value="standard" selected>标准（标题 + URL + Reddit/Quora，5 次调用）</option>
-            <option value="deep">深度（+ 提问/购买/对比 + 竞品，9 次调用）</option>
+            <option value="standard" selected>标准（标题 + URL + 各渠道讨论）</option>
+            <option value="deep">深度（+ 提问 / 购买 / 对比 + 竞品）</option>
           </select>
         </label>
         <label class="grow hidden" id="collect-competitor-wrap">竞品域名
           <input id="collect-competitor" placeholder="competitor.com">
         </label>
+      </div>
+      <div class="channels">
+        <span class="channels-label">采集渠道</span>
+        <label><input type="checkbox" class="collect-channel" value="google" checked> Google 通用</label>
+        <label><input type="checkbox" class="collect-channel" value="facebook"> Facebook</label>
+        <label><input type="checkbox" class="collect-channel" value="reddit" checked> Reddit</label>
+        <label><input type="checkbox" class="collect-channel" value="quora" checked> Quora</label>
+        <span class="hint channels-hint">Facebook / Reddit / Quora 用 <code>site:</code> 限定符在 Google 索引里取公开帖，不额外消耗平台额度；Facebook 优先取群组帖。</span>
       </div>
       <label>自定义检索式（可选，每行一条；填写后忽略种子与模式）
         <textarea id="collect-queries" rows="4"
@@ -97,10 +110,12 @@
         <tr><td>痛点强度</td><td>20%</td><td>问题有多痛</td></tr>
         <tr><td>商业距离</td><td>20%</td><td>离转化有多近</td></tr>
         <tr><td>能力匹配</td><td>15%</td><td>品牌能否接住</td></tr>
-        <tr><td>SEO/GEO 潜力</td><td>10%</td><td>搜索量 + AI 可见性</td></tr>
+        <tr><td>SEO/GEO 潜力</td><td>5%</td><td>搜索量 + AI 可见性</td></tr>
         <tr><td>证据强度</td><td>10%</td><td>有无真实评论/数据支撑</td></tr>
         <tr><td>差异化</td><td>5%</td><td>与竞品的区分度</td></tr>
+        <tr><td>渠道适配</td><td>5%</td><td>该选题在所属渠道上的适配度</td></tr>
       </table>
+      <p class="hint">表格里的<b>渠道</b>列按采集来源自动预填（Google 通用 / Facebook / Reddit / Quora），可用下拉改。<b>渠道适配</b>打分看读者状态：同一选题在 Google 有明确搜索意图、在 FB 群组里可能没人关心——两边都打 5 分是浪费。</p>
     </div>
   </section>
 
@@ -108,8 +123,17 @@
   <section id="tab-generate" class="panel">
     <div class="card">
       <h2>③ 文章生成 <span class="tag">AI 模型</span></h2>
-      <p class="hint">输入选题和目标关键词，AI 按 SEO 结构生成英文文章草稿。生成后请务必人工核查事实与数据。</p>
+      <p class="hint">输入选题和目标关键词，AI 按所选渠道的文体生成英文草稿：Google 出长文，Facebook / Reddit / Quora 出短帖或回答。生成后请务必人工核查事实与数据。</p>
       <div id="skill-status" class="skill-status"><span class="dot"></span>标准加载中…</div>
+      <label>发布渠道
+        <select id="gen-channel">
+          <option value="google" selected>Google 博客 —— 1200–1800 词长文，H2 分节 + FAQ + CTA</option>
+          <option value="facebook">Facebook 群组帖 —— 80–200 词，正文不带链接</option>
+          <option value="facebook-page">Facebook 主页帖 —— 60–150 词，可带 1 条链接</option>
+          <option value="reddit">Reddit 回答 —— 150–400 词，需披露身份</option>
+          <option value="quora">Quora 回答 —— 150–350 词，结论前置</option>
+        </select>
+      </label>
       <label>选题标题<input id="gen-topic" placeholder="e.g. How to Choose a Swimwear Manufacturer for Small Brands"></label>
       <label>目标关键词<input id="gen-keyword" placeholder="e.g. swimwear manufacturer low MOQ"></label>
       <label>产品信息（可选）<textarea id="gen-product" rows="2" placeholder="fitfeverwear swimwear/activewear products"></textarea></label>
@@ -152,15 +176,121 @@
       <label>文章 URL<input id="idx-url" placeholder="https://fitfeverwear.com/blog/how-to-choose-swimwear-manufacturer"></label>
       <div class="row">
         <button id="btn-index" class="primary">检查收录</button>
+        <button id="btn-funnel" type="button">生成页面漏斗（28 天）</button>
       </div>
       <div id="index-result" class="result"></div>
+      <div id="funnel-result" class="result"></div>
     </div>
   </section>
 
-  <!-- ⑥ 文件 -->
+  <!-- ⑥ 质量与技术检查（P1） -->
+  <section id="tab-quality" class="panel">
+    <div class="card">
+      <h2>⑥ 发布前核查清单 <span class="tag">SKILL Step 4</span></h2>
+      <p class="hint">检查项随渠道切换：Google 查标题、字数 1200–1800、真实评论、H2 章节结构、FAQ 来源、内链占位符、CTA；Facebook 查开场句是否广告、字数 80–200、正文是否带链接、结尾有没有提问；Reddit / Quora 查披露身份与链接数量。不适用的项标「—」。可选 AI 深度事实核查。</p>
+      <div class="row">
+        <label class="grow">目标关键词<input id="chk-keyword" placeholder="chlorine resistant swimwear"></label>
+        <label class="grow">渠道
+          <select id="chk-channel">
+            <option value="google" selected>Google 博客</option>
+            <option value="facebook">Facebook 群组帖</option>
+            <option value="facebook-page">Facebook 主页帖</option>
+            <option value="reddit">Reddit 回答</option>
+            <option value="quora">Quora 回答</option>
+          </select>
+        </label>
+        <label class="grow">标题（默认取正文首行）<input id="chk-title" placeholder="留空则自动"></label>
+      </div>
+      <label>PAA 问句（每行一条，用于核对 FAQ 来源）<textarea id="chk-paa" rows="3" placeholder="Does chlorine resistant swimwear last longer?
+How do I know if swimwear is chlorine resistant?"></textarea></label>
+      <div class="row">
+        <button id="btn-fill-check">填入上次生成的文章</button>
+        <label class="chk-ai"><input type="checkbox" id="chk-ai"> 追加 AI 深度事实核查（消耗额度）</label>
+        <button id="btn-checklist" class="primary">运行核查</button>
+      </div>
+      <div id="checklist-result" class="result"></div>
+    </div>
+
+    <div class="card">
+      <h2>结构化数据（JSON-LD） <span class="tag">Article / FAQ / Breadcrumb</span></h2>
+      <p class="hint">从正文自动生成 Article、FAQPage、BreadcrumbList 结构化数据，发布时拼在正文开头提交给 WordPress。</p>
+      <div class="row">
+        <label class="grow">文章标题<input id="jd-title" placeholder="文章标题"></label>
+        <label class="grow">文章 URL<input id="jd-url" placeholder="https://fitfeverwear.com/blog/..."></label>
+      </div>
+      <div class="row">
+        <button id="btn-fill-jsonld">填入上次生成的文章</button>
+        <button id="btn-jsonld" class="primary">生成 JSON-LD</button>
+      </div>
+      <div id="jsonld-result" class="result"></div>
+    </div>
+
+    <div class="card">
+      <h2>网站技术检查 <span class="tag">PSI / CWV / Schema</span></h2>
+      <p class="hint">检查页面 Core Web Vitals、JSON-LD 结构化数据与内链死链。PSI 需在配置页填写 Google API Key（启用 PageSpeed Insights API）；未填写时只做 Schema 与死链检查。</p>
+      <div class="row">
+        <label class="grow">页面 URL<input id="tc-url" placeholder="https://fitfeverwear.com/"></label>
+        <label>策略
+          <select id="tc-strategy">
+            <option value="mobile">移动端 mobile</option>
+            <option value="desktop">桌面端 desktop</option>
+          </select>
+        </label>
+        <button id="btn-tech-check" class="primary">开始检查</button>
+      </div>
+      <div id="tech-result" class="result"></div>
+    </div>
+  </section>
+
+  <!-- ⑧ 渠道投放（F3/F4 的无阻塞部分） -->
+  <section id="tab-placements" class="panel">
+    <div class="card">
+      <h2>⑧ 渠道投放 <span class="tag">UTM / 台账</span></h2>
+      <p class="hint">站点还没装 GA4，但归因的前提现在就能建：<b>每条外链先打规范 UTM</b>，投放完登记进台账，GA4 一到位就有历史可归。<br>
+      <b>自然搜索不标 UTM</b>——给 Google 自然流量加参数会把 Organic Search 拆成 Referral，数据反而失真，所以 Google 渠道原样返回链接。</p>
+      <div class="row">
+        <label class="grow">目标 URL<input id="utm-url" placeholder="https://fitfeverwear.com/blog/..."></label>
+        <label>渠道
+          <select id="utm-channel">
+            <option value="facebook-group" selected>Facebook 群组</option>
+            <option value="facebook-page">Facebook 主页</option>
+            <option value="reddit">Reddit</option>
+            <option value="quora">Quora</option>
+            <option value="google">Google 博客（不标 UTM）</option>
+          </select>
+        </label>
+      </div>
+      <div class="row">
+        <label class="grow">campaign（批次名）<input id="utm-campaign" placeholder="fabric-moq-11"></label>
+        <label class="grow">content（版本，可选）<input id="utm-content" placeholder="first-comment"></label>
+      </div>
+      <label>内容标题（登记台账用）<input id="utm-topic" placeholder="Why a 300-piece swimwear run costs more per unit"></label>
+      <div class="row">
+        <button id="btn-utm" class="primary">生成链接</button>
+        <button id="btn-utm-record">生成并登记</button>
+        <button id="btn-placements-refresh">刷新台账</button>
+      </div>
+      <div id="utm-result" class="result"></div>
+      <div id="placements-table" class="result"></div>
+    </div>
+
+    <div class="card">
+      <h2>FB 主页发帖干跑 <span class="tag">F3 · 无 token 也能用</span></h2>
+      <p class="hint">贴进正文，按 Facebook 主页标准跑一遍核查：<b>任一「不通过」或还有 <code>[confirm: ...]</code> 占位就不许发</b>。<br>
+      真发需要 <code>fb_page_id</code> / <code>fb_page_token</code>（60 天过期，到期重取）。注意：<b>群组帖 Graph API 发不了</b>，只能人工粘贴。</p>
+      <label>帖子正文<textarea id="fb-draft" rows="9" placeholder="A buyer asked us last week why a 300-piece run costs more per unit..."></textarea></label>
+      <div class="row">
+        <button id="btn-fill-fb">填入上次生成的文章</button>
+        <button id="btn-fb-verify" class="primary">干跑判定</button>
+      </div>
+      <div id="fb-verify-result" class="result"></div>
+    </div>
+  </section>
+
+  <!-- ⑦ 文件 -->
   <section id="tab-files" class="panel">
     <div class="card">
-      <h2>⑥ 生成的文件</h2>
+      <h2>⑦ 生成的文件</h2>
       <p class="hint">所有导出的 Excel 和文章草稿都在这里，可点击下载。</p>
       <div id="files-result" class="result"></div>
     </div>
@@ -189,6 +319,7 @@
           <button id="btn-test-serp" type="button" title="将发起 1 次真实搜索以验证 Key（消耗 1 次额度）">测试连接</button>
           <span id="serp-test-status" class="test-status"></span>
         </div>
+        <p class="hint use-hint">此配置主要用于「① 数据采集」</p>
       </div>
 
       <div class="config-group" data-group="ai">
@@ -214,6 +345,7 @@
         <div class="row">
           <button id="btn-test-ai" type="button">测试连接</button>
         </div>
+        <p class="hint use-hint">此配置主要用于「③ 文章生成」</p>
       </div>
 
       <div class="config-group" data-group="wp">
@@ -225,6 +357,7 @@
           <button id="btn-test-wp" type="button">测试连接</button>
           <span id="wp-test-status" class="test-status"></span>
         </div>
+        <p class="hint use-hint">此配置主要用于「④ 发布」</p>
       </div>
 
       <div class="config-group" data-group="gsc">
@@ -237,6 +370,18 @@
           <button id="btn-test-gsc" type="button">测试连接</button>
           <span id="gsc-test-status" class="test-status"></span>
         </div>
+        <p class="hint use-hint">此配置主要用于「⑤ 收录检查」</p>
+      </div>
+
+      <div class="config-group" data-group="psi">
+        <h3><span class="step-badge">5</span><span class="group-name">PageSpeed Insights</span><span class="group-tag">技术检查</span></h3>
+        <label>Google API Key<input id="cfg-psi-key" type="password" placeholder="需启用 PageSpeed Insights API"></label>
+        <p class="hint">不填则跳过 PSI，Schema 与死链检查照常。</p>
+        <div class="row">
+          <button id="btn-test-psi" type="button" title="将发起 1 次 PSI 请求验证 Key 与 API 启用状态（消耗 1 次配额，需几十秒）">测试连接</button>
+          <span id="psi-test-status" class="test-status"></span>
+        </div>
+        <p class="hint use-hint">此配置主要用于「⑥ 技术检查」</p>
       </div>
 
       <div class="row">

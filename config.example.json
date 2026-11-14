@@ -13,5 +13,8 @@
   "wp_app_password": "",
   "gsc_site_url": "sc-domain:fitfeverwear.com",
   "gsc_credentials_path": "gsc_credentials.json",
+  "fb_page_id": "",
+  "fb_page_token": "",
+  "psi_api_key": "",
   "proxy": ""
 }
