@@ -547,7 +547,15 @@ $("btn-index").addEventListener("click", async () => {
   result.innerHTML = "";
   try {
     const data = await post("/api/check-index", { url: $("idx-url").value.trim() });
-    result.innerHTML = `<pre>${JSON.stringify(data.result, null, 2)}</pre>`;
+    const r = data.result || {};
+    const status = r.indexStatus || r;
+    let html = "";
+    if (r.inspectionLink) {
+      const link = String(r.inspectionLink).replace(/"/g, "&quot;");
+      html += `<p style="margin:0 0 10px"><a href="${link}" target="_blank" rel="noopener">在 Search Console 中打开（可请求编入索引）</a></p>`;
+    }
+    html += `<pre>${JSON.stringify(status, null, 2)}</pre>`;
+    result.innerHTML = html;
   } catch (e) {
     result.innerHTML = `<p class="msg-err">✗ ${e.message}</p>`;
   } finally {

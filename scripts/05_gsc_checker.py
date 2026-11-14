@@ -45,14 +45,17 @@ def main():
 
     cfg = load_config()
     result = check_index(args.url, cfg)
+    status = result.get("indexStatus", result)
 
     print(f"URL: {args.url}")
-    print(f"  收录判定: {result.get('verdict', 'N/A')}")
-    print(f"  可索引性: {result.get('indexability', 'N/A')}")
-    if result.get("coverageState"):
-        print(f"  覆盖状态: {result['coverageState']}")
-    if result.get("lastCrawlTime"):
-        print(f"  上次抓取: {result['lastCrawlTime']}")
+    print(f"  收录判定: {status.get('verdict', 'N/A')}")
+    print(f"  可索引性: {status.get('indexability', 'N/A')}")
+    if status.get("coverageState"):
+        print(f"  覆盖状态: {status['coverageState']}")
+    if status.get("lastCrawlTime"):
+        print(f"  上次抓取: {status['lastCrawlTime']}")
+    if result.get("inspectionLink"):
+        print(f"  GSC 检查页: {result['inspectionLink']}")
 
 
 if __name__ == "__main__":

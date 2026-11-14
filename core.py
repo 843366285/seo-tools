@@ -673,7 +673,11 @@ def check_index(url, site_url, credentials_path, proxies=None):
               "（阅读权限即可），并确认该属性已完成所有权验证。"
         )
     resp.raise_for_status()
-    return resp.json()["inspectionResult"]["indexStatusResult"]
+    inspection = resp.json()["inspectionResult"]
+    return {
+        "indexStatus": inspection["indexStatusResult"],
+        "inspectionLink": inspection.get("inspectionResultLink", ""),
+    }
 
 
 # ---------- 配置连通性测试 ----------
