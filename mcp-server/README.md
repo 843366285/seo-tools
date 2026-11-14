@@ -46,7 +46,7 @@ python -m venv .venv
 命令行添加：
 
 ```bash
-claude mcp add fitfeverwear-serper -- D:/VibeCoding/HUDAN/fitfeverwear-seo-tool/.venv/Scripts/python.exe D:/VibeCoding/HUDAN/fitfeverwear-seo-tool/mcp-server/server.py
+claude mcp add fitfeverwear-serper -- D:/fitfeverwear-seo-tool/.venv/Scripts/python.exe D:/fitfeverwear-seo-tool/mcp-server/server.py
 ```
 
 或写进项目根目录的 `.mcp.json`：
@@ -55,8 +55,8 @@ claude mcp add fitfeverwear-serper -- D:/VibeCoding/HUDAN/fitfeverwear-seo-tool/
 {
   "mcpServers": {
     "fitfeverwear-serper": {
-      "command": "D:/VibeCoding/HUDAN/fitfeverwear-seo-tool/.venv/Scripts/python.exe",
-      "args": ["D:/VibeCoding/HUDAN/fitfeverwear-seo-tool/mcp-server/server.py"]
+      "command": "D:/fitfeverwear-seo-tool/.venv/Scripts/python.exe",
+      "args": ["D:/fitfeverwear-seo-tool/mcp-server/server.py"]
     }
   }
 }
@@ -68,14 +68,14 @@ claude mcp add fitfeverwear-serper -- D:/VibeCoding/HUDAN/fitfeverwear-seo-tool/
 
 ```toml
 [mcp_servers.fitfeverwear-serper]
-command = "D:/VibeCoding/HUDAN/fitfeverwear-seo-tool/.venv/Scripts/python.exe"
-args = ["D:/VibeCoding/HUDAN/fitfeverwear-seo-tool/mcp-server/server.py"]
+command = "D:/fitfeverwear-seo-tool/.venv/Scripts/python.exe"
+args = ["D:/fitfeverwear-seo-tool/mcp-server/server.py"]
 ```
 
 或用命令行：
 
 ```bash
-codex mcp add fitfeverwear-serper -- D:/VibeCoding/HUDAN/fitfeverwear-seo-tool/.venv/Scripts/python.exe D:/VibeCoding/HUDAN/fitfeverwear-seo-tool/mcp-server/server.py
+codex mcp add fitfeverwear-serper -- D:/fitfeverwear-seo-tool/.venv/Scripts/python.exe D:/fitfeverwear-seo-tool/mcp-server/server.py
 ```
 
 改完重启客户端，用 `claude mcp list` / `codex mcp list` 确认已挂上。

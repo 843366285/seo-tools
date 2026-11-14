@@ -128,12 +128,12 @@ python scripts/07_tech_check.py --url "https://fitfeverwear.com/"
 
 ```bash
 # Claude Code（用项目内 venv 的解释器）
-claude mcp add fitfeverwear-serper -- D:/VibeCoding/HUDAN/fitfeverwear-seo-tool/.venv/Scripts/python.exe D:/VibeCoding/HUDAN/fitfeverwear-seo-tool/mcp-server/server.py
+claude mcp add fitfeverwear-serper -- D:/fitfeverwear-seo-tool/.venv/Scripts/python.exe D:/fitfeverwear-seo-tool/mcp-server/server.py
 
 # Codex CLI：编辑 ~/.codex/config.toml
 # [mcp_servers.fitfeverwear-serper]
-# command = "D:/VibeCoding/HUDAN/fitfeverwear-seo-tool/.venv/Scripts/python.exe"
-# args = ["D:/VibeCoding/HUDAN/fitfeverwear-seo-tool/mcp-server/server.py"]
+# command = "D:/fitfeverwear-seo-tool/.venv/Scripts/python.exe"
+# args = ["D:/fitfeverwear-seo-tool/mcp-server/server.py"]
 ```
 
 详见 [mcp-server/README.md](mcp-server/README.md)。
@@ -174,7 +174,7 @@ paw automation create \
   --name "SEO 流水线周报" \
   --prompt "运行 run_pipeline.py → 读取报告 → 分析结果 → 给出行动建议" \
   --rrule "RRULE:FREQ=WEEKLY;BYDAY=MO;BYHOUR=9;BYMINUTE=0" \
-  --project-path "D:\VibeCoding\HUDAN" \
+  --project-path "D:/fitfeverwear-seo-tool" \
   --delivery-mode desk
 ```
 
