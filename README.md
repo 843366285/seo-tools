@@ -99,12 +99,12 @@ python scripts/05_gsc_checker.py --url "https://fitfeverwear.com/your-article"
 
 ```bash
 # Claude Code（用项目内 venv 的解释器）
-claude mcp add fitfeverwear-serper -- D:/VibeCoding/HUDAN/fitfeverwear-seo-tool/.venv/Scripts/python.exe D:/VibeCoding/HUDAN/fitfeverwear-seo-tool/mcp-server/server.py
+claude mcp add fitfeverwear-serper -- D:/fitfeverwear-seo-tool/.venv/Scripts/python.exe D:/fitfeverwear-seo-tool/mcp-server/server.py
 
 # Codex CLI：编辑 ~/.codex/config.toml
 # [mcp_servers.fitfeverwear-serper]
-# command = "D:/VibeCoding/HUDAN/fitfeverwear-seo-tool/.venv/Scripts/python.exe"
-# args = ["D:/VibeCoding/HUDAN/fitfeverwear-seo-tool/mcp-server/server.py"]
+# command = "D:/fitfeverwear-seo-tool/.venv/Scripts/python.exe"
+# args = ["D:/fitfeverwear-seo-tool/mcp-server/server.py"]
 ```
 
 详见 [mcp-server/README.md](mcp-server/README.md)。
