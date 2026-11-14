@@ -61,21 +61,32 @@ def _need_key(name):
 
 
 @mcp.tool()
-def serper_dorks(seed: str, mode: str = "standard", competitor: str = "") -> dict:
-    """把种子关键词展开成 Google 检索式（dorks）。不调用 API、不消耗额度。
+def serper_dorks(
+    seed: str, mode: str = "standard", competitor: str = "", channels: str = ""
+) -> dict:
+    """把种子关键词展开成检索式（dorks）。不调用 API、不消耗额度。
 
     mode:
       plain    —— 仅原词（1 次调用）
-      standard —— 标题 + URL + Reddit/Quora（5 次调用）
+      standard —— 标题 + URL + 各渠道讨论帖（5 次调用）
       deep     —— 追加 how to / best / vs + related:竞品（9 次调用，需竞品域名）
+
+    channels: 逗号分隔，可选 google,facebook,reddit,quora；不传 = google,reddit,quora
     """
-    queries = core.build_dork_queries(seed, mode=mode, competitor=competitor)
+    chans = [c.strip() for c in channels.split(",") if c.strip()] or None
+    queries = core.build_dork_queries(seed, mode=mode, competitor=competitor, channels=chans)
     return {
         "seed": seed,
         "mode": mode,
+        "channels": chans or core.DEFAULT_CHANNELS,
         "cost": len(queries),
         "detail": [
-            {"channel": core.describe_query(q), "query": q} for q in queries
+            {
+                "channel": core.describe_query(q),
+                "platform": core.describe_platform(q),
+                "query": q,
+            }
+            for q in queries
         ],
     }
 
@@ -128,6 +139,7 @@ def serper_collect(
     seed: str = "",
     mode: str = "standard",
     competitor: str = "",
+    channels: str = "",
     queries: str = "",
     gl: str = "us",
     hl: str = "en",
@@ -138,6 +150,7 @@ def serper_collect(
 
     给 seed 就按 mode 自动展开检索式；给 queries（每行一条）则用自定义检索式。
     一条检索式 = 一次搜索调用，跑之前先看 cost。
+    channels 可选：google,facebook,reddit,quora；不传 = google,reddit,quora。
     provider 可选：serpbase / serper；不传则按 config.json 的 serp_provider 走。
     """
     provider, provider_name, key = _provider_key(provider or None)
@@ -148,7 +161,10 @@ def serper_collect(
     if custom:
         plan = custom
     elif seed:
-        plan = core.build_dork_queries(seed, mode=mode, competitor=competitor)
+        chans = [c.strip() for c in channels.split(",") if c.strip()] or None
+        plan = core.build_dork_queries(
+            seed, mode=mode, competitor=competitor, channels=chans
+        )
     else:
         raise ValueError("请给 seed 或 queries")
 
@@ -169,7 +185,12 @@ def serper_collect(
         "rows": len(df),
         "file": written,
         "detail": [
-            {"channel": core.describe_query(q), "query": q} for q in plan
+            {
+                "channel": core.describe_query(q),
+                "platform": core.describe_platform(q),
+                "query": q,
+            }
+            for q in plan
         ],
         "results": df.to_dict("records"),
     }

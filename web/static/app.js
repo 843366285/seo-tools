@@ -46,6 +46,7 @@ document.querySelectorAll(".tab").forEach((btn) => {
     btn.classList.add("active");
     $("tab-" + btn.dataset.tab).classList.add("active");
     if (btn.dataset.tab === "files") loadFiles();
+    if (btn.dataset.tab === "placements") loadPlacements();
   });
 });
 
@@ -93,6 +94,7 @@ const CONFIG_MAP = {
   wp_app_password: "cfg-wp-pwd",
   gsc_site_url: "cfg-gsc-site",
   gsc_credentials_path: "cfg-gsc-cred",
+  psi_api_key: "cfg-psi-key",
   proxy: "cfg-proxy",
 };
 
@@ -279,6 +281,7 @@ function collectConfigBody() {
     wp_app_password: $("cfg-wp-pwd").value.trim(),
     gsc_site_url: $("cfg-gsc-site").value.trim(),
     gsc_credentials_path: $("cfg-gsc-cred").value.trim(),
+    psi_api_key: $("cfg-psi-key").value.trim(),
     proxy: $("cfg-proxy").value.trim(),
   };
 }
@@ -376,13 +379,24 @@ $("btn-test-gsc").addEventListener("click", () => {
   });
 });
 
+$("btn-test-psi").addEventListener("click", () => {
+  testConfig("psi", "btn-test-psi", "psi-test-status", {
+    api_key: $("cfg-psi-key").value.trim(),
+  });
+});
+
 // ---------- ① 数据采集 ----------
+function selectedChannels() {
+  return [...document.querySelectorAll(".collect-channel:checked")].map((el) => el.value);
+}
+
 function collectPayload(dryRun) {
   const custom = $("collect-queries").value.trim();
   const payload = {
     queries: custom,
     gl: $("collect-gl").value.trim() || "us",
     hl: $("collect-hl").value.trim() || "en",
+    channels: selectedChannels(),
     dry_run: dryRun,
   };
   // 自定义检索式优先；没有才用种子词 + 模式展开
@@ -401,12 +415,19 @@ function renderCollectPlan(expanded) {
     return;
   }
   let html = `<p class="hint">将发起 ${expanded.length} 条检索式（消耗 ${SERP_PROVIDER_NAME} ${expanded.length} 次调用）：</p>`;
-  html += `<table class="mini"><tr><th>通道</th><th>检索式</th></tr>`;
+  html += `<table class="mini"><tr><th>通道</th><th>平台</th><th>检索式</th></tr>`;
   for (const item of expanded) {
-    html += `<tr><td>${escapeHtml(item.channel)}</td><td><code>${escapeHtml(item.query)}</code></td></tr>`;
+    html += `<tr><td>${escapeHtml(item.channel)}</td><td>${escapeHtml(item.platform || "google")}</td><td><code>${escapeHtml(item.query)}</code></td></tr>`;
   }
   plan.innerHTML = html + "</table>";
 }
+
+// 渠道改动后清掉旧的检索式预览，避免与当前选择不一致
+[...document.querySelectorAll(".collect-channel")].forEach((el) => {
+  el.addEventListener("change", () => {
+    $("collect-plan").innerHTML = "";
+  });
+});
 
 $("collect-mode").addEventListener("change", () => {
   const deep = $("collect-mode").value === "deep";
@@ -478,6 +499,7 @@ $("btn-scoring").addEventListener("click", async () => {
 
 // ---------- ③ 文章生成 ----------
 let lastArticle = null;
+let lastChannel = "google";
 $("btn-generate").addEventListener("click", async () => {
   const btn = $("btn-generate");
   const result = $("generate-result");
@@ -486,18 +508,23 @@ $("btn-generate").addEventListener("click", async () => {
   $("gen-output").textContent = "";
   try {
     const paa = $("gen-paa").value.split("\n").map((s) => s.trim()).filter(Boolean);
+    const channel = $("gen-channel").value;
+    const channelName = $("gen-channel").selectedOptions[0].textContent.split(" —— ")[0];
     const data = await post("/api/generate", {
       topic: $("gen-topic").value.trim(),
       keyword: $("gen-keyword").value.trim(),
       paa_list: paa,
       product_info: $("gen-product").value.trim() || undefined,
+      channel,
     });
     lastArticle = data.markdown;
+    lastChannel = channel;
+    $("chk-channel").value = channel; // ⑥ 核查跟随本次渠道
     $("gen-output").textContent = data.markdown;
     result.querySelector("pre").style.display = "block";
     $("gen-file").innerHTML = `<a href="/api/download?name=${data.file}" target="_blank">${data.file}</a>`;
     result.insertAdjacentHTML("afterbegin",
-      `<p class="msg-ok">✓ 生成完成 → ${data.file}（请人工核查后再发布）</p>`);
+      `<p class="msg-ok">✓ 生成完成（${channelName}）→ ${data.file}（请人工核查后再发布）</p>`);
     loadFiles();
   } catch (e) {
     result.insertAdjacentHTML("afterbegin", `<p class="msg-err">✗ ${e.message}</p>`);
@@ -527,8 +554,9 @@ $("btn-publish").addEventListener("click", async () => {
       title: $("pub-title").value.trim(),
       content_md: $("pub-content").value,
       status: $("pub-status").value,
+      url: $("jd-url").value.trim() || undefined,
     });
-    result.innerHTML = `<p class="msg-ok">✓ 发布成功（ID: ${data.id}）</p>
+    result.innerHTML = `<p class="msg-ok">✓ 发布成功（ID: ${data.id}）${data.jsonld ? "，已附加 JSON-LD" : ""}</p>
       <p><a href="${data.link}" target="_blank">${data.link}</a></p>`;
   } catch (e) {
     result.innerHTML = `<p class="msg-err">✗ ${e.message}</p>`;
@@ -564,7 +592,188 @@ $("btn-index").addEventListener("click", async () => {
   }
 });
 
-// ---------- ⑥ 文件 ----------
+// ---------- ⑥ 质量与技术检查（P1） ----------
+// 核查清单：正文来自「上次生成的文章」或手动粘贴
+$("btn-fill-check").addEventListener("click", () => {
+  if (lastArticle) {
+    $("chk-title").value = "";
+    const m = lastArticle.match(/^#\s+(.+)$/m);
+    if (m) $("chk-title").value = m[1];
+    $("chk-channel").value = lastChannel;
+    $("chk-keyword").focus();
+  }
+});
+
+// 核查清单正文复用 ④ 的 pub-content
+function checklistMarkdown() {
+  return $("pub-content").value || lastArticle || "";
+}
+
+$("btn-checklist").addEventListener("click", async () => {
+  const btn = $("btn-checklist");
+  const result = $("checklist-result");
+  const md = checklistMarkdown();
+  if (!md.trim()) {
+    result.innerHTML = `<p class="msg-err">✗ 请先填入文章正文（④ 面板或「上次生成的文章」）</p>`;
+    return;
+  }
+  btn.disabled = true;
+  btn.textContent = "核查中…";
+  result.innerHTML = "";
+  const paa = $("chk-paa").value.split("\n").map((s) => s.trim()).filter(Boolean);
+  // 渠道跟随上次生成的渠道（用户手动改过则以下拉为准）
+  try {
+    const data = await post("/api/checklist", {
+      markdown: md,
+      keyword: $("chk-keyword").value.trim() || null,
+      title: $("chk-title").value.trim() || null,
+      paa_list: paa,
+      ai: $("chk-ai").checked,
+      channel: $("chk-channel").value,
+    });
+    const s = data.summary || {};
+    let html = `<p><b>${escapeHtml(data.channel_name || "")}</b>　<b>通过 ${s.pass || 0}</b>　<span style="color:var(--warn)">警告 ${s.warn || 0}</span>　<span style="color:var(--err)">不通过 ${s.fail || 0}</span>　<span class="hint">不适用 ${s.skip || 0}　字数 ${data.word_count}</span></p>`;
+    html += `<table class="mini"><thead><tr><th>检查项</th><th>结果</th><th>说明</th></tr></thead><tbody>`;
+    for (const c of data.checks || []) {
+      const st = c.status === "pass" ? "✅" : c.status === "warn" ? "⚠️" : c.status === "skip" ? "—" : "❌";
+      html += `<tr><td>${escapeHtml(c.item)}</td><td>${st}</td><td>${escapeHtml(c.detail || "")}</td></tr>`;
+    }
+    html += `</tbody></table>`;
+    if (data.ai_error) {
+      html += `<p class="msg-err">⚠️ AI 核查未执行：${escapeHtml(data.ai_error)}</p>`;
+    } else if (Array.isArray(data.ai_claims)) {
+      if (!data.ai_claims.length) {
+        html += `<p class="msg-ok">✓ AI 核查：未发现无法验证的事实性声明</p>`;
+      } else {
+        html += `<p class="msg-err">⚠️ AI 核查：${data.ai_claims.length} 条需人工确认</p><ul>`;
+        for (const c of data.ai_claims) {
+          html += `<li>${escapeHtml(c.claim || "")} — <span class="hint">${escapeHtml(c.why || "")}</span></li>`;
+        }
+        html += `</ul>`;
+      }
+    }
+    result.innerHTML = html;
+  } catch (e) {
+    result.innerHTML = `<p class="msg-err">✗ ${escapeHtml(e.message)}</p>`;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "运行核查";
+  }
+});
+
+// JSON-LD：标题/URL 填入 + 生成
+$("btn-fill-jsonld").addEventListener("click", () => {
+  if (lastArticle) {
+    const m = lastArticle.match(/^#\s+(.+)$/m);
+    if (m) $("jd-title").value = m[1];
+  }
+});
+
+$("btn-jsonld").addEventListener("click", async () => {
+  const btn = $("btn-jsonld");
+  const result = $("jsonld-result");
+  const md = $("pub-content").value || lastArticle || "";
+  const title = $("jd-title").value.trim();
+  const url = $("jd-url").value.trim();
+  if (!md.trim() || !title || !url) {
+    result.innerHTML = `<p class="msg-err">✗ 请填写标题、URL，并确保 ④ 面板有正文</p>`;
+    return;
+  }
+  btn.disabled = true;
+  btn.textContent = "生成中…";
+  result.innerHTML = "";
+  try {
+    const data = await post("/api/jsonld", { markdown: md, title, url });
+    let html = `<p class="msg-ok">✓ 已生成 ${data.items.length} 个结构化对象：${data.items.map((i) => i.type).join("、")}</p>`;
+    html += `<p class="hint">发布时会自动拼在正文开头提交给 WordPress，也可单独复制：</p>`;
+    data.scripts.forEach((s, i) => {
+      html += `<div style="margin-top:8px"><div style="display:flex;align-items:center;gap:8px;margin-bottom:4px"><b style="font-size:13px">${escapeHtml(data.items[i].type)}</b><button class="copy-btn" data-idx="${i}">复制</button></div><pre style="max-height:180px;overflow:auto">${escapeHtml(s)}</pre></div>`;
+    });
+    result.innerHTML = html;
+    result.querySelectorAll(".copy-btn").forEach((b) => {
+      b.addEventListener("click", () => {
+        navigator.clipboard.writeText(data.scripts[Number(b.dataset.idx)]).then(() => {
+          b.textContent = "已复制";
+          setTimeout(() => (b.textContent = "复制"), 1200);
+        });
+      });
+    });
+  } catch (e) {
+    result.innerHTML = `<p class="msg-err">✗ ${escapeHtml(e.message)}</p>`;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "生成 JSON-LD";
+  }
+});
+
+// 技术检查：PSI/CWV/Schema/死链
+$("btn-tech-check").addEventListener("click", async () => {
+  const btn = $("btn-tech-check");
+  const result = $("tech-result");
+  const url = $("tc-url").value.trim();
+  if (!url) {
+    result.innerHTML = `<p class="msg-err">✗ 请填写页面 URL</p>`;
+    return;
+  }
+  btn.disabled = true;
+  btn.textContent = "检查中…";
+  result.innerHTML = "";
+  try {
+    const data = await post("/api/tech-check", {
+      url,
+      strategy: $("tc-strategy").value,
+    });
+    const r = data.result || {};
+    let html = "";
+    for (const err of r.errors || []) {
+      html += `<p class="msg-err">⚠️ ${escapeHtml(err)}</p>`;
+    }
+    if (r.psi && r.psi.scores) {
+      html += `<h3>PageSpeed Insights（${$("tc-strategy").value === "mobile" ? "移动端" : "桌面端"}）</h3><table class="mini"><tbody>`;
+      for (const [cat, label] of Object.entries({ performance: "性能", accessibility: "无障碍", "best-practices": "最佳实践", seo: "SEO" })) {
+        const v = r.psi.scores[cat];
+        if (v != null) {
+          const color = v >= 90 ? "var(--ok)" : v >= 50 ? "var(--warn)" : "var(--err)";
+          html += `<tr><td>${label}</td><td style="color:${color};font-weight:600">${Math.round(v)}</td></tr>`;
+        }
+      }
+      html += `</tbody></table>`;
+    }
+    if (r.cwv && Object.keys(r.cwv).length) {
+      html += `<h3>Core Web Vitals</h3><table class="mini"><tbody>`;
+      for (const [key, m] of Object.entries(r.cwv)) {
+        const icon = { good: "✅", "needs-improvement": "⚠️", poor: "❌" }[m.rating] || "•";
+        html += `<tr><td>${escapeHtml(key)}</td><td>${icon} ${escapeHtml(String(m.value))} ${escapeHtml(m.unit || "")}</td></tr>`;
+      }
+      html += `</tbody></table>`;
+    }
+    if (r.schema) {
+      const types = (r.schema.types || []).join("、") || "无";
+      html += `<h3>结构化数据</h3><p style="font-size:13px">共 ${r.schema.count} 个对象：${escapeHtml(types)}</p>`;
+      if (r.schema.parse_errors) {
+        html += `<p class="msg-err">⚠️ ${r.schema.parse_errors} 处 JSON-LD 解析失败</p>`;
+      }
+    }
+    const broken = r.broken_links || [];
+    html += `<h3>死链检查</h3>`;
+    if (!broken.length) {
+      html += `<p class="msg-ok">✓ 未发现失效链接</p>`;
+    } else {
+      html += `<table class="mini"><tbody>`;
+      for (const lk of broken) {
+        html += `<tr><td>${escapeHtml(lk.url)}</td><td style="color:var(--err)">${escapeHtml(String(lk.status))}</td></tr>`;
+      }
+      html += `</tbody></table>`;
+    }
+    result.innerHTML = html;
+  } catch (e) {
+    result.innerHTML = `<p class="msg-err">✗ ${escapeHtml(e.message)}</p>`;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "开始检查";
+  }
+});
+// ---------- ⑦ 文件 ----------
 async function loadFiles() {
   const box = $("files-result");
   try {
@@ -714,6 +923,175 @@ async function waitAndReload(timeoutMs = 90000) {
 
 $("btn-check-update").addEventListener("click", checkUpdate);
 
+// ---------- ⑤+ 页面漏斗（GSC，不依赖 GA4） ----------
+$("btn-funnel").addEventListener("click", async () => {
+  const btn = $("btn-funnel");
+  const result = $("funnel-result");
+  btn.disabled = true;
+  btn.textContent = "拉取中…";
+  result.innerHTML = "";
+  try {
+    const data = await post("/api/funnel", { days: 28 });
+    if (!data.count) {
+      const t = data.totals_180d || {};
+      result.innerHTML =
+        `<p class="msg-err">最近 ${data.days} 天没有页面级数据。` +
+        `接口正常（已连上 GSC），但属性最近 ${t.days || 180} 天总曝光 ${t.impressions || 0}、点击 ${t.clicks || 0}。</p>` +
+        `<p class="hint">这不是代码问题：站点还没拿到任何搜索展示（未收录/未排名）。先把页面弄进索引，漏斗有曝光后自然会有行。</p>`;
+      return;
+    }
+    let html = `<p><b>${data.count}</b> 个页面（最近 ${data.days} 天）`;
+    if (data.file) html += `　<span class="hint">${escapeHtml(data.file)}</span>`;
+    html += `</p><table><thead><tr><th>页面</th><th>点击</th><th>曝光</th><th>CTR</th><th>排名</th><th>判断</th></tr></thead><tbody>`;
+    for (const r of data.rows.slice(0, 30)) {
+      const qs = (r.top_queries || []).slice(0, 3).join(" / ");
+      html += `<tr><td style="word-break:break-all">${escapeHtml(r.url)}`;
+      if (qs) html += `<div class="hint">词：${escapeHtml(qs)}</div>`;
+      html += `</td><td>${r.clicks}</td><td>${r.impressions}</td><td>${r.ctr}%</td><td>${r.position}</td><td>${escapeHtml(r.diagnosis || "")}</td></tr>`;
+    }
+    html += `</tbody></table>`;
+    result.innerHTML = html;
+  } catch (e) {
+    result.innerHTML = `<p class="msg-err">✗ ${escapeHtml(e.message)}</p>`;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "生成页面漏斗（28 天）";
+  }
+});
+
+// ---------- ⑧ 渠道投放（UTM / 台账 / 干跑） ----------
+// 归因的前提是链接能被认出来源；GA4 未装也不影响这层，先规范化再说。
+function utmPayload() {
+  return {
+    url: $("utm-url").value.trim(),
+    channel: $("utm-channel").value,
+    campaign: $("utm-campaign").value.trim(),
+    content: $("utm-content").value.trim() || null,
+    topic: $("utm-topic").value.trim(),
+  };
+}
+
+function renderUtmResult(url, note, extra = "") {
+  const box = $("utm-result");
+  box.innerHTML = `<p style="margin:0 0 8px"><code id="utm-out" style="word-break:break-all">${escapeHtml(url)}</code></p>` +
+    `<div class="row"><button id="btn-copy-utm" type="button">复制链接</button>${extra}</div>` +
+    (note ? `<p class="hint">${escapeHtml(note)}</p>` : "");
+  const copyBtn = $("btn-copy-utm");
+  if (copyBtn) {
+    copyBtn.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(url);
+        copyBtn.textContent = "已复制";
+        setTimeout(() => { copyBtn.textContent = "复制链接"; }, 1500);
+      } catch (e) {
+        copyBtn.textContent = "复制失败，请手动选择";
+      }
+    });
+  }
+}
+
+$("btn-utm").addEventListener("click", async () => {
+  const btn = $("btn-utm");
+  btn.disabled = true;
+  try {
+    const data = await post("/api/utm", utmPayload());
+    renderUtmResult(data.url, data.note);
+  } catch (e) {
+    $("utm-result").innerHTML = `<p class="msg-err">✗ ${escapeHtml(e.message)}</p>`;
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$("btn-utm-record").addEventListener("click", async () => {
+  const btn = $("btn-utm-record");
+  btn.disabled = true;
+  try {
+    const data = await post("/api/placements", utmPayload());
+    renderUtmResult(data.url || "（未填目标 URL，链接列留空）", data.note,
+      `<span class="hint">已登记 → ${escapeHtml(data.path || "")}</span>`);
+    loadPlacements();
+  } catch (e) {
+    $("utm-result").innerHTML = `<p class="msg-err">✗ ${escapeHtml(e.message)}</p>`;
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+async function loadPlacements() {
+  const box = $("placements-table");
+  if (!box) return;
+  try {
+    const data = await api("/api/placements");
+    if (!data.count) {
+      box.innerHTML = `<p class="hint">台账还没有记录。生成链接时点「生成并登记」就会写入 ${escapeHtml(data.path || "data/placements.xlsx")}。</p>`;
+      return;
+    }
+    let html = `<p><b>${data.count}</b> 条投放记录</p><table><thead><tr><th>日期 / 渠道</th><th>内容</th><th>链接</th><th>状态</th></tr></thead><tbody>`;
+    for (const r of data.rows) {
+      const link = r["带UTM链接"] || r["目标URL"] || "";
+      html += `<tr><td>${escapeHtml(String(r["日期"] || ""))}<div class="hint">${escapeHtml(String(r["渠道"] || ""))}</div></td>` +
+        `<td>${escapeHtml(String(r["内容标题"] || ""))}` +
+        (r["帖子URL"] ? `<div class="hint"><a href="${escapeHtml(String(r["帖子URL"]))}" target="_blank" rel="noopener">帖子</a></div>` : "") +
+        `</td><td style="word-break:break-all"><code>${escapeHtml(String(link))}</code></td>` +
+        `<td>${escapeHtml(String(r["状态"] || ""))}</td></tr>`;
+    }
+    box.innerHTML = html + `</tbody></table><p class="hint">${escapeHtml(data.path || "")}</p>`;
+  } catch (e) {
+    box.innerHTML = `<p class="msg-err">✗ ${escapeHtml(e.message)}</p>`;
+  }
+}
+
+$("btn-placements-refresh").addEventListener("click", loadPlacements);
+
+$("btn-fill-fb").addEventListener("click", () => {
+  const src = $("pub-content").value || lastArticle || "";
+  if (!src.trim()) {
+    $("fb-verify-result").innerHTML = `<p class="msg-err">✗ 还没有可填的正文（先用 ③ 生成，或在 ④ 贴入）</p>`;
+    return;
+  }
+  $("fb-draft").value = src;
+});
+
+$("btn-fb-verify").addEventListener("click", async () => {
+  const btn = $("btn-fb-verify");
+  const box = $("fb-verify-result");
+  const md = $("fb-draft").value;
+  if (!md.trim()) {
+    box.innerHTML = `<p class="msg-err">✗ 请先贴入帖子正文</p>`;
+    return;
+  }
+  btn.disabled = true;
+  btn.textContent = "判定中…";
+  box.innerHTML = "";
+  try {
+    const data = await post("/api/verify-publish", {
+      markdown: md,
+      channel: "facebook-page",
+      keyword: $("chk-keyword").value.trim() || null,
+    });
+    const s = data.summary || {};
+    const head = data.ready
+      ? `<p class="msg-ok">✓ 干跑通过：可以发（${escapeHtml(data.channel_name)} · ${data.word_count} 词）</p>`
+      : `<p class="msg-err">✗ 不可发布：${data.blockers.length} 处硬性拦截</p>`;
+    let html = head;
+    if (!data.ready) {
+      html += `<ul>` + data.blockers.map((b) => `<li>${escapeHtml(b)}</li>`).join("") + `</ul>`;
+    }
+    html += `<p class="hint">通过 ${s.pass || 0}　警告 ${s.warn || 0}　不通过 ${s.fail || 0}　不适用 ${s.skip || 0}</p>`;
+    if ((data.warnings || []).length) {
+      html += `<table><thead><tr><th>需要人看一眼</th></tr></thead><tbody>` +
+        data.warnings.map((w) => `<tr><td>⚠️ ${escapeHtml(w)}</td></tr>`).join("") + `</tbody></table>`;
+    }
+    box.innerHTML = html;
+  } catch (e) {
+    box.innerHTML = `<p class="msg-err">✗ ${escapeHtml(e.message)}</p>`;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "干跑判定";
+  }
+});
+
 // ---------- 工具 ----------
 function escapeHtml(s) {
   const d = document.createElement("div");
@@ -744,6 +1122,9 @@ function showModal(title, bodyHtml, ok, opts = {}) {
 function closeModal() {
   modalOkHandler = null;
   $("modal-mask").classList.remove("on");
+  const card = $("modal-mask").querySelector(".modal");
+  if (card) card.classList.remove("wide");
+  $("modal-body").classList.remove("scroll");
 }
 
 $("modal-ok").addEventListener("click", () => {
@@ -760,8 +1141,90 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") closeModal();
 });
 
+// ---------- 右上角「待接入项」按钮（F3/F4 还没接通的外部输入） ----------
+// 三项都是外部输入，不是代码问题：FB 凭据、站点统计标签、询盘口径。
+// 状态由后端判定（统计标签那项是实测首页 HTML），点按钮弹窗看详情。
+let setupData = null;
+
+function setupBadCount(d) {
+  const c = (d && d.counts) || {};
+  return (c.missing || 0) + (c.pending || 0) + (c.unknown || 0);
+}
+
+function setupModalHtml(d) {
+  let html = `<p class="hint" style="margin:0 0 10px">下面三项是 F3 / F4 还缺的外部输入，不影响已有功能。</p><div class="setup-body">`;
+  for (const it of d.items || []) {
+    const how = (it.how || []).length
+      ? `<ol class="setup-how">${it.how.map((h) => `<li>${escapeHtml(h)}</li>`).join("")}</ol>`
+      : "";
+    html += `<div class="setup-item ${escapeHtml(it.state)} key-${escapeHtml(it.key || "")}">
+      <div class="setup-item-head">
+        <span class="setup-item-title">${escapeHtml(it.title)}</span>
+        <span class="setup-state ${escapeHtml(it.state)}">${escapeHtml(it.state_text || it.state)}</span>
+      </div>
+      <p class="setup-line"><span class="k">现状：</span>${escapeHtml(it.blocker || "")}</p>
+      <p class="setup-line"><span class="k">影响：</span>${escapeHtml(it.impact || "")}</p>
+      ${how}
+      <p class="setup-line k">依据：${escapeHtml(it.evidence || "")}</p>
+    </div>`;
+  }
+  html += `</div><div class="setup-foot" style="margin-top:12px">
+      <span>检查时间 ${escapeHtml(d.checked_at || "")}</span>
+      <button id="btn-setup-refresh" class="btn-ghost" type="button">重新检查</button>
+    </div>`;
+  return html;
+}
+
+function openSetupModal() {
+  if (!setupData) return;
+  const bad = setupBadCount(setupData);
+  showModal(
+    bad ? `待接入项（${bad} 项）` : "待接入项（已全部就绪）",
+    setupModalHtml(setupData),
+    bad === 0,
+    { hideOk: true, cancelLabel: "关闭" }
+  );
+  // 弹窗默认较窄，三项带步骤列表放不下，临时放宽并允许内部滚动
+  $("modal-mask").querySelector(".modal").classList.add("wide");
+  $("modal-body").classList.add("scroll");
+  $("modal-title").className = "";   // 不用红标题吓人
+  const btn = $("btn-setup-refresh");
+  if (btn) {
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      btn.textContent = "检查中…";
+      await loadSetupStatus(true);
+      openSetupModal();
+    });
+  }
+}
+
+async function loadSetupStatus(force = false) {
+  const chip = $("btn-setup");
+  try {
+    const d = await api("/api/setup-status" + (force ? "?refresh=1" : ""));
+    setupData = d;
+    const bad = setupBadCount(d);
+    $("btn-setup-num").textContent = bad;
+    chip.hidden = bad === 0;   // 全部就绪就不占位置
+    chip.title = bad
+      ? (d.items || []).filter((i) => i.state !== "ready").map((i) => i.title).join(" · ")
+      : "";
+  } catch (e) {
+    // 这个按钮是辅助信息，取不到就静默隐藏，别在首页报红
+    chip.hidden = true;
+    console.warn("setup-status 获取失败：", e.message);
+  }
+}
+
+$("btn-setup").addEventListener("click", openSetupModal);
+
 // ---------- 初始化 ----------
 checkConfig();
 loadConfig();
 loadSkillStatus();
+loadSetupStatus().then(() => {
+  // 每次重新打开站点，自动弹一次详情；关掉本轮就不再弹，点按钮随时能再看
+  if (setupData && setupBadCount(setupData) > 0) openSetupModal();
+});
 silentUpdateCheck();

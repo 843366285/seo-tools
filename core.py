@@ -2,16 +2,20 @@
 供 CLI 脚本（scripts/）和桌面/Web 应用（app.py）共用。
 """
 import base64
+import html
 import json
 import re
 import time
+from datetime import date, timedelta
 from pathlib import Path
+from urllib.parse import urljoin, urlparse
 
 import pandas as pd
 import requests
 from openpyxl import load_workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
+from openpyxl.worksheet.datavalidation import DataValidation
 
 SERPER_URL = "https://google.serper.dev/search"
 SERPBASE_URL = "https://api.serpbase.dev/google/search"
@@ -29,14 +33,20 @@ DEFAULT_SERP_PROVIDER = "serpbase"
 BASE_DIR = Path(__file__).resolve().parent
 SKILL_PATH = BASE_DIR / "templates" / "fitfeverwear-seo-content-SKILL.md"
 
+# 已发布 URL 登记表（④ 发布成功后自动追加，⑤ 与流水线读取）
+PUBLISHED_URLS_PATH = BASE_DIR / "data" / "published_urls.txt"
+
 SCORE_COLS = [
     ("受众相关", 0.20),
     ("痛点强度", 0.20),
     ("商业距离", 0.20),
     ("能力匹配", 0.15),
-    ("SEO/GEO潜力", 0.10),
+    ("SEO/GEO潜力", 0.05),
     ("证据强度", 0.10),
     ("差异化", 0.05),
+    # 渠道适配：同一选题在 Google 是明确搜索意图，在 Facebook 群组可能只是闲聊。
+    # 权重从 SEO/GEO 潜力里拆出 5%（两者本是同一件事的不同渠道形态）。
+    ("渠道适配", 0.05),
 ]
 
 # Step 6 回 Tracking：发布后 7 天 / 14 天回填，用于把结果反馈回选题评分
@@ -260,47 +270,80 @@ def resolve_serp_config(cfg):
 
 
 # ---------- Google 检索式（dorks） ----------
-# 一条检索式 = 一次 Serper 调用。别默认全量跑，standard 5 条、deep 9 条。
+# 一条检索式 = 一次 SERP 调用。默认渠道下 standard 5 条、deep 9 条；
+# 每多选一个社交渠道会多 2 条（Facebook）或 1 条（Reddit / Quora）。
 DORK_MODES = {
     "plain": "基础（仅原词，1 次调用）",
-    "standard": "标准（标题 + URL + Reddit/Quora，5 次调用）",
-    "deep": "深度（+ 提问/购买/对比 + 竞品，9 次调用）",
+    "standard": "标准（标题 + URL + 各渠道讨论帖）",
+    "deep": "深度（+ 提问 / 购买 / 对比 + 竞品）",
 }
 
+# 渠道：决定去哪个平台捞内容。
+# 当前 serpbase / serper 都只提供 Google SERP，所以「渠道」= 用 site: 限定符
+# 把 Google 索引里该平台的公开内容捞出来（不需要额外平台 API）。
+SERP_CHANNELS = {
+    "google": "Google 通用",
+    "facebook": "Facebook",
+    "reddit": "Reddit",
+    "quora": "Quora",
+}
+DEFAULT_CHANNELS = ["google", "reddit", "quora"]
 
-def build_dork_queries(seed, mode="standard", competitor=None):
-    """把一个种子关键词展开成一组 Google 检索式（dorks）。
+
+def build_dork_queries(seed, mode="standard", competitor=None, channels=None):
+    """把一个种子关键词展开成一组检索式（dorks）。
 
     mode:
       plain    —— 只用原始关键词（等价于从前的行为）
-      standard —— 标题含词 / URL 含词 / Reddit / Quora 真实讨论
+      standard —— 标题含词 / URL 含词 + 各渠道讨论帖
       deep     —— standard + how to / best / vs + related:竞品（需 competitor）
+
+    channels: 渠道列表，取自 SERP_CHANNELS 的键。
+      None（默认）—— 与旧版完全一致：Google + Reddit + Quora
+      显式传入   —— 只展开指定渠道；plain 模式下也会展开社交渠道
+                      （plain + 显式渠道 = 只要社交平台的原词检索）
+
     返回按出现顺序去重的字符串列表。
     """
     seed = (seed or "").strip().strip('"')
     if not seed:
         return []
 
-    standard = [
-        f'intitle:"{seed}"',
-        f'inurl:"{seed}"',
-        f'"{seed}" site:reddit.com',
-        f'"{seed}" site:quora.com',
-    ]
-    deep = [
-        f'"how to {seed}"',
-        f'"best {seed}"',
-        f'"{seed} vs"',
-    ]
-    if competitor:
-        deep.append(f"related:{(competitor or '').strip()}")
+    explicit = channels is not None
+    chans = [str(c).strip().lower() for c in (channels or []) if str(c).strip()]
+    if not explicit:
+        chans = list(DEFAULT_CHANNELS)
+    chans = [c for c in chans if c in SERP_CHANNELS] or ["google"]
 
-    if mode == "plain":
-        queries = [seed]
-    elif mode == "deep":
-        queries = [seed] + standard + deep
-    else:
-        queries = [seed] + standard
+    # plain 模式下社交渠道默认不展开（保持旧行为），显式指定时才展开
+    social_ok = mode != "plain" or explicit
+
+    queries = []
+
+    if "google" in chans:
+        queries.append(seed)
+        if mode != "plain":
+            queries.append(f'intitle:"{seed}"')
+            queries.append(f'inurl:"{seed}"')
+
+    # Facebook：先取群组帖（B2B 采购方多在群组里），再用全站检索兜底
+    if "facebook" in chans and social_ok:
+        queries.append(f'"{seed}" site:facebook.com/groups')
+        queries.append(f'"{seed}" site:facebook.com')
+
+    if "reddit" in chans and social_ok:
+        queries.append(f'"{seed}" site:reddit.com')
+
+    if "quora" in chans and social_ok:
+        queries.append(f'"{seed}" site:quora.com')
+
+    # 深度模式的扩展检索式放在最后，保持与旧版的顺序一致
+    if "google" in chans and mode == "deep":
+        queries.append(f'"how to {seed}"')
+        queries.append(f'"best {seed}"')
+        queries.append(f'"{seed} vs"')
+        if competitor:
+            queries.append(f"related:{(competitor or '').strip()}")
 
     seen, out = set(), []
     for item in queries:
@@ -309,6 +352,39 @@ def build_dork_queries(seed, mode="standard", competitor=None):
             seen.add(item.lower())
             out.append(item)
     return out
+
+
+def describe_platform(query):
+    """判断一条检索式指向哪个平台（google / facebook / reddit / quora）。"""
+    s = (query or "").lower()
+    if "site:facebook.com" in s:
+        return "facebook"
+    if "site:reddit.com" in s:
+        return "reddit"
+    if "site:quora.com" in s:
+        return "quora"
+    return "google"
+
+
+# 各渠道对应的域名，用于校验结果是否真的落在该平台
+CHANNEL_DOMAINS = {
+    "facebook": "facebook.com",
+    "reddit": "reddit.com",
+    "quora": "quora.com",
+}
+
+
+def is_on_channel(url, platform):
+    """结果 URL 是否真的落在该渠道的域名上。
+
+    搜索引擎会放宽 site: 限定符（实测 "x" site:facebook.com 会混进
+    Alibaba / Reddit 等站外结果），所以必须逐条校验，否则站外噪音会被
+    当成该平台的讨论帖进入选题池。
+    """
+    domain = CHANNEL_DOMAINS.get((platform or "google").lower())
+    if not domain:
+        return True  # google 渠道不限域名
+    return domain in (url or "").lower()
 
 
 def describe_query(query):
@@ -320,6 +396,10 @@ def describe_query(query):
         return "标题含词"
     if s.startswith("inurl:"):
         return "URL 含词"
+    if "site:facebook.com/groups" in s:
+        return "Facebook 群组"
+    if "site:facebook.com" in s:
+        return "Facebook 主页"
     if "site:reddit.com" in s:
         return "Reddit 讨论"
     if "site:quora.com" in s:
@@ -334,14 +414,17 @@ def describe_query(query):
 
 
 def serp_collect(queries, api_key, gl="us", hl="en", provider=None):
-    """批量采集 SERP，返回 DataFrame（含 channel 列标明检索式通道）"""
+    """批量采集 SERP，返回 DataFrame（含 channel 通道名 / platform 平台列）"""
     rows = []
     for q in queries:
+        platform = describe_platform(q)
         data = serp_search(q, api_key, gl=gl, hl=hl, provider=provider)
         for r in data.get("organic", []):
             rows.append({
                 "query": q,
                 "channel": describe_query(q),
+                "platform": platform,
+                "on_channel": is_on_channel(r.get("link", ""), platform),
                 "type": "organic",
                 "position": r.get("position"),
                 "title": r.get("title", ""),
@@ -352,6 +435,8 @@ def serp_collect(queries, api_key, gl="us", hl="en", provider=None):
             rows.append({
                 "query": q,
                 "channel": describe_query(q),
+                "platform": platform,
+                "on_channel": True,
                 "type": "PAA",
                 "position": None,
                 "title": paa.get("question", ""),
@@ -365,31 +450,69 @@ def serp_collect(queries, api_key, gl="us", hl="en", provider=None):
 # ---------- 选题 ----------
 
 def extract_topics(df):
-    """从 SERP 原始数据提取候选选题"""
+    """从 SERP 原始数据提取候选选题
+
+    社交渠道的 organic 结果会过滤掉 on_channel=False 的站外噪音
+    （搜索引擎放宽 site: 限定符所致）；PAA 问句无论落在哪个域名都保留，
+    因为它本身就是读者真实提出的问题。
+    """
+    platform_of = (
+        (lambda r: r.get("platform") or "google") if "platform" in df.columns
+        else (lambda r: "google")
+    )
+
+    def source_label(kind, platform, query):
+        if (platform or "google") == "google":
+            return f"PAA: {query}" if kind == "PAA" else f"竞品: {query}"
+        name = SERP_CHANNELS.get(platform, platform)
+        return f"{name} PAA: {query}" if kind == "PAA" else f"{name} 讨论: {query}"
+
     topics = []
     for _, r in df[df["type"] == "PAA"].iterrows():
+        platform = platform_of(r)
         topics.append({
             "topic": r["title"],
-            "source": f"PAA: {r['query']}",
+            "source": source_label("PAA", platform, r["query"]),
             "source_url": r["url"],
+            "channel": platform,
         })
-    for _, r in df[df["type"] == "organic"].iterrows():
+
+    organic = df[df["type"] == "organic"]
+    if "on_channel" in df.columns:
+        # 老表没有该列时不做过滤，新表才剔除站外噪音
+        organic = organic[organic["on_channel"].fillna(True).astype(bool)]
+    for _, r in organic.iterrows():
+        platform = platform_of(r)
         topics.append({
             "topic": r["title"],
-            "source": f"竞品: {r['query']}",
+            "source": source_label("organic", platform, r["query"]),
             "source_url": r["url"],
+            "channel": platform,
         })
     return pd.DataFrame(topics).drop_duplicates(subset=["topic"]).reset_index(drop=True)
 
 
 def score_topics(input_path, output_path):
-    """生成带公式的选题评分表"""
+    """生成带公式的选题评分表
+
+    「渠道」列从 SERP 来源平台派生（与 SERP_CHANNELS 的显示名一致），
+    Excel 里可用下拉改；「渠道适配」据此人工打 1–5 分。
+    """
     df = pd.read_excel(input_path)
     topics = extract_topics(df)
 
-    start_col = len(topics.columns)  # 在现有列之后追加评分列
-    for i, (name, _weight) in enumerate(SCORE_COLS):
-        topics.insert(start_col + i, name, None)
+    if "channel" in topics.columns:
+        topics["渠道"] = topics["channel"].map(
+            lambda c: SERP_CHANNELS.get(str(c or "google").lower(), c)
+        )
+        topics = topics.drop(columns=["channel"])
+    else:
+        topics["渠道"] = None
+
+    # 列位置全部动态计算：以后再加维度不用改这里
+    score_start = len(topics.columns) + 1
+    for name, _weight in SCORE_COLS:
+        topics.insert(len(topics.columns), name, None)
     topics["加权得分"] = None
     topics["优先级"] = None
     for name in TRACKING_COLS:
@@ -407,10 +530,10 @@ def score_topics(input_path, output_path):
         cell.fill = PatternFill("solid", start_color="D9E1F2")
         cell.alignment = Alignment(horizontal="center")
 
-    score_start = 4
-    score_end = 4 + len(SCORE_COLS) - 1
+    score_end = score_start + len(SCORE_COLS) - 1
     total_col = score_end + 1
     band_col = total_col + 1
+    last_row = max(ws.max_row, 2)
 
     for row in range(2, ws.max_row + 1):
         formula = "=" + "+".join(
@@ -424,11 +547,32 @@ def score_topics(input_path, output_path):
         )
         ws.cell(row=row, column=band_col, value=band)
 
+    # 渠道下拉 + 评分 1–5 校验：手填脏数据会让加权公式静默算错
+    channel_col = get_column_letter(score_start - 1)
+    dv_channel = DataValidation(
+        type="list",
+        formula1='"' + ",".join(SERP_CHANNELS.values()) + '"',
+        allow_blank=True,
+    )
+    dv_channel.error = "只能选自：" + " / ".join(SERP_CHANNELS.values())
+    ws.add_data_validation(dv_channel)
+    dv_channel.add(f"{channel_col}2:{channel_col}{last_row}")
+
+    dv_score = DataValidation(
+        type="whole", operator="between", formula1="1", formula2="5", allow_blank=True
+    )
+    dv_score.error = "评分只能是 1–5 的整数"
+    ws.add_data_validation(dv_score)
+    dv_score.add(
+        f"{get_column_letter(score_start)}2:{get_column_letter(score_end)}{last_row}"
+    )
+
     for col in range(1, ws.max_column + 1):
         ws.column_dimensions[get_column_letter(col)].width = 18
-    ws.column_dimensions["A"].width = 8
-    ws.column_dimensions["B"].width = 50
-    ws.column_dimensions["C"].width = 30
+    ws.column_dimensions["A"].width = 60  # 选题标题最长
+    ws.column_dimensions["B"].width = 32
+    ws.column_dimensions["C"].width = 26
+    ws.column_dimensions[channel_col].width = 14
     # Step 6 回 Tracking 列：发布后回填，不参与加权
     for i, _name in enumerate(TRACKING_COLS):
         ws.column_dimensions[get_column_letter(band_col + 1 + i)].width = 14
@@ -443,7 +587,8 @@ SYSTEM_PROMPT = """You are an expert cross-border e-commerce content writer for 
 You write SEO-optimized, GEO-friendly English articles for fitfeverwear, a swimwear/activewear brand.
 
 Rules:
-1. Never fabricate prices, MOQ, certifications, or production details.
+1. Never fabricate prices, MOQ, certifications, or production details. If a number is
+   genuinely needed but unknown, write a [confirm: ...] placeholder instead of guessing.
 2. Use natural keyword placement, no stuffing.
 3. Include FAQ from People Also Ask when provided.
 4. Write in a helpful, expert tone.
@@ -451,18 +596,197 @@ Rules:
 
 # SKILL.md 缺失时的兜底内容，与 SKILL.md 当前文本保持一致：
 # 万一文件被删/改名，③ 仍能按同一套标准工作。
-DEFAULT_PRINCIPLES = """1. Never fabricate prices, MOQ, certifications, lead times, or production claims.
+# 同步来源：SKILL.md 的 `## Operating principles`→`## Workflow`（含场景矩阵）与 `### Step 3`。
+DEFAULT_PRINCIPLES = """1. Never fabricate prices, MOQ, certifications, lead times, or production claims. 拿不到依据的数字写 `[confirm: ...]` 占位，不猜；也不要把未核实的数字写成「most mills / typically / industry average」。
 2. Use real SERP data (Serper.dev / Search Console) — never invent volumes or rankings.
 3. Target questions the US audience actually searches (PAA, Reddit, Quora, competitors).
 4. Write helpful, expert content — no keyword stuffing.
 5. Every article must have: keyword in title, FAQ, internal link, CTA.
-6. Verify indexing and rankings after publishing; record results."""
+6. Verify indexing and rankings after publishing; record results.
+7. **内容重心：产品质量标准与售后服务。** 这两项是品牌差异化的核心，但「一般搜索上没有具体表现」——要把它转译成读者真会搜、能判断的问题（例如「怎么判断泳装面料耐不耐氯」「泳装起球变形的售后标准是什么」），而不是空泛自夸。可信度段落优先写这类可核查的标准与流程。
 
-DEFAULT_STRUCTURE = """- Title (contains keyword, ≤60 chars)
-- Introduction (≤100 words, hook + promise)
-- 3–4 H2 sections (definition + steps/list/comparison)
-- FAQ (3–5 Q&A from PAA, concise answers)
-- Conclusion + CTA"""
+## 场景矩阵（场景化内容标准）
+
+> 需求方明确否定「通用型」标准说明书——原话「那不可能」「因为场景与特点不一样」。
+> **所有产出（文章 / 详情页 / 播客脚本）都必须先落到一个具体场景，再按该场景的要点写。**
+> 需求方会提供一版更完整的标准说明书；下表是当前可用的分叉框架，具体值待其补充，不得自行编造。
+
+### 矩阵一：运动类型 → 功能侧重
+
+| 运动类型 | 核心功能侧重 | 写作时必须回应的问题 | 证据/素材 |
+|---|---|---|---|
+| 瑜伽 | 延展、贴合、不卷边、裸感 | 长时间保持体式时是否移位、透薄、卷边 | [待补充] |
+| 跑步 | 高支撑、防震、透气、低摩擦 | 高强度摆动下的支撑与摩擦控制 | [待补充] |
+| 训练 / 综合 | 支撑、包裹、耐穿、快干 | 力量动作中的稳定与耐久 | [待补充] |
+| 泳装 | 耐氯、抗 UV、贴合、速干 | 氯水 / 日晒后的色牢与变形 | [待补充] |
+
+### 矩阵二：人群 → 内容角度
+
+| 人群维度 | 分叉 | 注意 |
+|---|---|---|
+| 体型 / 比例 | 人体黄金比例、不同身材类型 | 具体版型/尺码承诺 [待需求方提供]，不得编造 |
+| 颜色偏好 | 不同人群偏好的色系 | 用真实评论里的偏好描述，不臆造 |
+| 场景动机 | 瑜伽爱好者 / 跑者 / 健身人群 / 泳者 | 与「矩阵一」交叉使用 |
+
+### 矩阵三：运动特点 → 必写功能
+
+| 运动特点 | 必须写到的功能 | 读者会搜的问题（示例） |
+|---|---|---|
+| 高支撑需求 | 支撑结构、底围、肩带 | "high support sports bra for running" |
+| 大量出汗 | 透气、速干、排湿 | "breathable activewear for hot yoga" |
+| 氯水 / 户外 | 面料成分、色牢、抗 UV | "chlorine resistant swimwear" |
+
+> 搜索问题仅为示例；实际选题以 SERP / PAA 真实数据为准。
+
+### 使用规则
+
+1. 每篇内容必须命中至少一个场景组合（运动类型 × 人群 × 运动特点）。
+2. **场景不同，功能侧重不同**——禁止用同一套功能描述覆盖所有场景。
+3. 场景相关的具体参数（面料成分、支撑等级、色牢次数、尺码建议等）必须有真实依据；拿不到依据就写「怎么判断」，不写数字。
+4. 需求方提供的标准说明书到位后，以需求方版本为准，本节同步更新。"""
+
+DEFAULT_STRUCTURE = """- Tool: `scripts/03_article_generator.py`
+- Length: 1200–1800 words
+- Internal link placeholders: `[link to product page]`
+
+**写作框架（三者结合：关键词 + 真实用户声音 + 产品）**
+
+1. **开场（≤100 词）**：用数据或直接引用一条真实用户评论切入，禁止空泛定义。
+2. **第 1 屏**：必须出现至少 1 条真实评论原句，并标注来源平台（Reddit / Quora / 什么值得买 / Mobile01 等）。
+3. **第 2–4 节（H2）**：只讲读者的痛点、成因、判断标准；**这一部分不允许出现产品名**。
+4. **第 5 节**：才允许引出 fitfeverwear，回答「我们如何解决第 2–4 节提出的问题」。
+5. **FAQ**：问句必须使用 People Also Ask 原文，不得改写；答案 2–4 句。
+6. **可信度段落**：给出可核查的流程 / 标准 / 事实，不编造数字。
+7. **结尾 CTA**：指向真实联系或询盘页面。
+
+**禁止**
+
+- 关键词堆砌、同义反复、无信息量的填充段落
+- "In today's fast-paced world" 式空泛开头
+- 未经证实的 MOQ、价格、认证、交期（拿不到依据就写 `[confirm: ...]` 占位，不猜）
+- 把未核实的数字泛化成行业常识（"most mills"、"typically"、"industry average"）
+
+**播客（podcast）**
+
+站点已有播客板块，需要整理。当前流水线只产出文章，播客不单独生成；但**选题与文章共用同一个选题池**——已评分的 P1 选题可延伸为播客脚本，素材直接复用文章里的真实评论与 FAQ。"""
+
+
+# ---------- 数字纪律 ----------
+# 完整规则在 SKILL.md「数字纪律」小节（随 principles 进系统提示词）。
+# 但系统提示词很长，模型容易漏掉其中的约束；紧贴着写作指令再点一次最有效。
+NUMBER_REMINDER = (
+    "Numbers: only state MOQ / price / lead time / yardage / ratios you can actually "
+    "confirm. If unsure, write [confirm: what to ask the factory] instead of guessing, "
+    "and never generalise with 'most mills' / 'typically' / 'industry average'."
+)
+
+PENDING_RE = re.compile(r"\[confirm\b[^\]]*\]", re.I)
+# 假设语境标记：「if your cut needs say 200 yards」这类数字是举例，不是断言，
+# 核查时仍报出来，但要把话说清楚——人工只需确认它不是我们的真实数字。
+CONDITIONAL_RE = re.compile(
+    r"\b(?:if|suppose|supposing|imagine|say|e\.g\.|for example|for instance|roughly|about)\b",
+    re.I,
+)
+
+
+# ---------- 渠道内容标准 ----------
+# 同一选题投不同渠道是不同文体：Google 能读 1800 词，FB 群组只看两行。
+# 字数区间、文体要求都在这里；完整写法见 SKILL.md「渠道内容标准」，
+# 生成时会把 SKILL 里对应小节的原文一起塞进提示词（本表的 heading 用于定位）。
+CHANNEL_SPECS = {
+    "google": {
+        "name": "Google 博客",
+        "heading": "### Google 博客",
+        "task": "Write a 1200-1800 word SEO article for the US market.",
+        "words": (1200, 1800),
+        "link_hint": "Include internal link placeholders like [link to product page] where relevant.",
+    },
+    "facebook": {
+        "name": "Facebook 群组帖",
+        "heading": "### Facebook 群组",
+        "task": (
+            "Write a Facebook group post (80-200 words) aimed at swimwear/activewear "
+            "buyers and small brand owners in the US. It must read like a factory owner "
+            "sharing one concrete, useful observation — not an advertisement."
+        ),
+        "words": (80, 200),
+        "link_hint": (
+            "Do NOT put any link in the post body (most groups delete posts with links). "
+            "Add a final line in square brackets telling the author to put the link in the "
+            "first comment: [put product link in first comment, only if asked]."
+        ),
+    },
+    "facebook-page": {
+        "name": "Facebook 主页帖",
+        "heading": "### Facebook 主页",
+        "task": (
+            "Write a Facebook Page post (60-150 words) for people who already follow the "
+            "page. One hook, one concrete fact worth knowing, one question at the end."
+        ),
+        "words": (60, 150),
+        "link_hint": (
+            "Include at most one link, and only if it directly supports the post. "
+            "No link spam, no price lists."
+        ),
+    },
+    "reddit": {
+        "name": "Reddit 回答",
+        "heading": "### Reddit",
+        "task": (
+            "Write a Reddit answer (150-400 words) to a buyer asking this question. "
+            "Answer directly in the first sentence, then expand with concrete detail, "
+            "then state when the advice does not apply."
+        ),
+        "words": (150, 400),
+        "link_hint": (
+            "Do not include links unless the question explicitly asks for a supplier. "
+            "Include a disclosure line: Disclosure: I work with a swimwear factory."
+        ),
+    },
+    "quora": {
+        "name": "Quora 回答",
+        "heading": "### Quora",
+        "task": (
+            "Write a Quora answer (150-350 words): conclusion first, then 2-4 points, "
+            "then the conditions under which the conclusion changes."
+        ),
+        "words": (150, 350),
+        "link_hint": (
+            "At most one link, and only if it directly answers the question. "
+            "Add one line of verifiable credentials if relevant."
+        ),
+    },
+}
+DEFAULT_CHANNEL = "google"
+
+
+def load_channel_brief(channel):
+    """从 SKILL.md「渠道内容标准」里取该渠道的写法定式（原文）。
+
+    抽不到返回空串，调用方回落到 CHANNEL_SPECS 的通用说明。
+    """
+    spec = CHANNEL_SPECS.get((channel or DEFAULT_CHANNEL).lower())
+    if not spec:
+        return ""
+    try:
+        text = SKILL_PATH.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    lines = text.splitlines()
+    prefix = spec["heading"]
+    start = next(
+        (i for i, line in enumerate(lines) if line.strip().startswith(prefix)), None
+    )
+    if start is None:
+        return ""
+    out = []
+    for line in lines[start + 1:]:
+        stripped = line.strip()
+        # 遇到同级或更高级标题即结束
+        if stripped.startswith("###") or stripped.startswith("## "):
+            break
+        out.append(line)
+    return "\n".join(out).strip()
 
 
 def _extract_md_section(text, heading, stop_headings):
@@ -487,17 +811,18 @@ def load_skill_prompts():
     """从 SKILL.md 读取「写作原则」与「文章结构」，作为 ③ 生成时的标准。
 
     SKILL.md 是唯一事实来源：改它即改工具行为。
-    返回 (principles, structure)；文件缺失或标题变动时为 ("", "")。
+    返回 (principles, structure)；文件缺失或标题变动时回落到 DEFAULT_*
+    （DEFAULT_* 内容与 SKILL.md 同步，缺失时行为一致）。
     """
     try:
         text = SKILL_PATH.read_text(encoding="utf-8")
     except OSError:
-        return "", ""
+        return DEFAULT_PRINCIPLES, DEFAULT_STRUCTURE
     principles = _extract_md_section(text, "## Operating principles", ["## Workflow"])
     structure = _extract_md_section(
         text, "### Step 3 — Article generation", ["### Step 4", "## Output schema"]
     )
-    return principles, structure
+    return principles or DEFAULT_PRINCIPLES, structure or DEFAULT_STRUCTURE
 
 
 def skill_version(text=None):
@@ -512,7 +837,14 @@ def skill_version(text=None):
 
 
 def generate_article(topic, keyword, api_key, base_url=None, model=None,
-                     paa_list=None, product_info=None):
+                     paa_list=None, product_info=None, channel=DEFAULT_CHANNEL):
+    """按渠道生成内容：google 出长文，facebook / reddit / quora 出对应文体。
+
+    channel 决定字数区间、结构、链接策略；具体写法定式从 SKILL.md 的
+    「渠道内容标准」对应小节读取（改文档即改行为）。
+    """
+    channel = (channel or DEFAULT_CHANNEL).lower()
+    spec = CHANNEL_SPECS.get(channel, CHANNEL_SPECS[DEFAULT_CHANNEL])
     principles, structure = load_skill_prompts()
     system_prompt = SYSTEM_PROMPT
     if principles:
@@ -520,24 +852,41 @@ def generate_article(topic, keyword, api_key, base_url=None, model=None,
             "\n\n# Operating principles (from fitfeverwear-seo-content-SKILL.md)\n"
             + principles
         )
+    if channel != DEFAULT_CHANNEL:
+        system_prompt += (
+            f"\n\n# Channel\nThis piece is for {spec['name']}, not a blog article. "
+            "Follow the channel standard in the user message strictly; ignore any "
+            "article-length or H2-structure expectation."
+        )
 
     paa_text = "\n".join(f"- {q}" for q in (paa_list or [])) or "None"
     product_text = product_info or "fitfeverwear swimwear/activewear products"
+    brief = "" if channel == DEFAULT_CHANNEL else load_channel_brief(channel)
 
-    user_prompt = f"""Write a 1200-1800 word SEO article for the US market.
-
-Topic: {topic}
-Target keyword: {keyword}
-Product/service: {product_text}
-
-People Also Ask (use these as FAQ):
-{paa_text}
-
-# Required structure
-{structure or DEFAULT_STRUCTURE}
-
-Include internal link placeholders like [link to product page] where relevant.
-Output Markdown only, no explanations."""
+    parts = [
+        spec["task"],
+        "",
+        f"Topic: {topic}",
+        f"Target keyword: {keyword}",
+        f"Product/service: {product_text}",
+        "",
+    ]
+    if channel == DEFAULT_CHANNEL:
+        parts += ["People Also Ask (use these as FAQ):", paa_text, ""]
+    else:
+        parts += [
+            "Real questions buyers ask in this channel (context only — do not dump them "
+            "as a FAQ block):",
+            paa_text,
+            "",
+        ]
+    if brief:
+        parts += ["# Channel standard", brief, ""]
+    if channel == DEFAULT_CHANNEL:
+        parts += ["# Required structure", structure or DEFAULT_STRUCTURE, ""]
+    parts += [NUMBER_REMINDER, ""]
+    parts += [spec["link_hint"], "Output Markdown only, no explanations."]
+    user_prompt = "\n".join(parts)
 
     base_url = base_url or PROVIDERS[DEFAULT_PROVIDER]["base_url"]
     model = model or PROVIDERS[DEFAULT_PROVIDER]["model"]
@@ -561,34 +910,232 @@ Output Markdown only, no explanations."""
 
 # ---------- 发布 ----------
 
-def md_to_html(md_text):
-    """极简 Markdown → HTML"""
-    html = md_text
-    html = re.sub(r"^### (.+)$", r"<h3>\1</h3>", html, flags=re.M)
-    html = re.sub(r"^## (.+)$", r"<h2>\1</h2>", html, flags=re.M)
-    html = re.sub(r"^# (.+)$", r"<h1>\1</h1>", html, flags=re.M)
-    html = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", html)
-    html = re.sub(r"\[(.+?)\]\((.+?)\)", r'<a href="\2">\1</a>', html)
+def _md_inline(text):
+    """行内 Markdown → HTML（图片/链接/粗斜体/行内码），先转义 HTML 特殊字符。"""
+    text = html.escape(text or "")
+    codes = []
 
-    out = []
-    for line in html.split("\n"):
-        stripped = line.strip()
+    def _stash(m):
+        codes.append(m.group(1))
+        return f"\x00{len(codes) - 1}\x00"
+
+    text = re.sub(r"`([^`]+)`", _stash, text)
+    text = re.sub(r"!\[([^\]]*)\]\(([^)\s]+)\)", r'<img src="\2" alt="\1">', text)
+    text = re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)", r'<a href="\2">\1</a>', text)
+    text = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", text)
+    text = re.sub(r"__([^_]+)__", r"<strong>\1</strong>", text)
+    text = re.sub(r"\*([^*]+)\*", r"<em>\1</em>", text)
+    # 下划线斜体要求两侧非字母数字，避免把 snake_case 误判成斜体
+    text = re.sub(r"(?<![A-Za-z0-9])_([^_]+)_(?![A-Za-z0-9])", r"<em>\1</em>", text)
+
+    def _restore(m):
+        return f"<code>{codes[int(m.group(1))]}</code>"
+
+    return re.sub(r"\x00(\d+)\x00", _restore, text)
+
+
+def _md_table_split(row):
+    """拆分 GFM 表格行，去掉首尾竖线。"""
+    r = (row or "").strip()
+    if r.startswith("|"):
+        r = r[1:]
+    if r.endswith("|"):
+        r = r[:-1]
+    return [c.strip() for c in r.split("|")]
+
+
+def _md_is_table_sep(line):
+    """判断是否为 GFM 表格分隔行（如 |---|:--:|）。"""
+    s = (line or "").strip()
+    if not s or "-" not in s:
+        return False
+    return re.fullmatch(r"\|?[\s:|\-|]+\|?", s) is not None
+
+
+def _md_is_block_start(line):
+    """判断某行是否是新块的开始（用于段落合并时停止）。"""
+    s = (line or "").strip()
+    if not s:
+        return True
+    if s.startswith(("```", "#", ">", "|", "---", "***", "___")):
+        return True
+    if re.match(r"^[-*+]\s+", s) or re.match(r"^\d+[.)]\s+", s):
+        return True
+    return False
+
+
+def _md_render_list(items, ordered):
+    """把 [(indent, text)] 渲染成支持嵌套的 <ul>/<ol>。"""
+    tag = "ol" if ordered else "ul"
+    if not items:
+        return ""
+    base = min(ind for ind, _ in items)
+    levels = [max(0, (ind - base) // 2) for ind, _ in items]
+
+    def build(pos, level):
+        parts = [f"<{tag}>"]
+        open_li = False  # 最后一个 <li> 是否尚未闭合
+        while pos < len(items):
+            lv = levels[pos]
+            if lv < level:
+                break
+            if lv > level:
+                # 嵌套子列表：挂进当前 <li> 内部，再闭合它
+                sub, pos = build(pos, lv)
+                parts[-1] += sub + "</li>"
+                open_li = False
+                continue
+            if open_li:
+                parts[-1] += "</li>"
+            parts.append(f"<li>{_md_inline(items[pos][1])}")
+            open_li = True
+            pos += 1
+        if open_li:
+            parts[-1] += "</li>"
+        parts.append(f"</{tag}>")
+        return "".join(parts), pos
+
+    out, _ = build(0, levels[0])
+    return out
+
+
+def md_to_html(md_text, strip_h1=False):
+    """Markdown → HTML。
+
+    支持：标题（H1–H6）、粗体/斜体、链接、图片、有序/无序列表（含嵌套）、
+    引用块、GFM 表格、围栏代码块、行内代码、分隔线。
+    strip_h1=True 时去掉首个 H1（WordPress 标题已单独提供 H1，避免重复）。
+    """
+    if not md_text:
+        return ""
+    lines = md_text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    blocks = []
+    i, n = 0, len(lines)
+    seen_content = False
+
+    while i < n:
+        stripped = lines[i].strip()
+
         if not stripped:
+            i += 1
             continue
-        if stripped.startswith(("<h", "<ul", "<li")):
-            out.append(line)
-        elif stripped.startswith("- "):
-            out.append(f"<li>{stripped[2:]}</li>")
-        else:
-            out.append(f"<p>{stripped}</p>")
-    return "\n".join(out)
+
+        # 围栏代码块
+        if stripped.startswith("```"):
+            i += 1
+            code_lines = []
+            while i < n and not lines[i].strip().startswith("```"):
+                code_lines.append(lines[i])
+                i += 1
+            i += 1  # 跳过结尾 ```
+            code = "\n".join(code_lines)
+            blocks.append(f"<pre><code>{html.escape(code)}</code></pre>")
+            seen_content = True
+            continue
+
+        # GFM 表格
+        if "|" in stripped and i + 1 < n and _md_is_table_sep(lines[i + 1]):
+            header = _md_table_split(stripped)
+            i += 2
+            rows = []
+            while i < n and lines[i].strip() and "|" in lines[i]:
+                rows.append(_md_table_split(lines[i]))
+                i += 1
+            thead = "".join(f"<th>{_md_inline(c)}</th>" for c in header)
+            tbody = "".join(
+                "<tr>" + "".join(f"<td>{_md_inline(c)}</td>" for c in r) + "</tr>"
+                for r in rows
+            )
+            blocks.append(
+                f"<table>\n<thead>\n<tr>{thead}</tr>\n</thead>\n"
+                f"<tbody>\n{tbody}\n</tbody>\n</table>"
+            )
+            seen_content = True
+            continue
+
+        # 标题
+        m = re.match(r"^(#{1,6})\s+(.*)$", stripped)
+        if m:
+            level = len(m.group(1))
+            text = m.group(2).strip()
+            if strip_h1 and level == 1 and not seen_content:
+                i += 1
+                continue
+            seen_content = True
+            blocks.append(f"<h{level}>{_md_inline(text)}</h{level}>")
+            i += 1
+            continue
+
+        # 分隔线
+        if (re.fullmatch(r"(\*\s*){3,}", stripped)
+                or re.fullmatch(r"(-\s*){3,}", stripped)
+                or re.fullmatch(r"(_\s*){3,}", stripped)):
+            blocks.append("<hr>")
+            i += 1
+            seen_content = True
+            continue
+
+        # 引用块
+        if stripped.startswith(">"):
+            quotes = []
+            while i < n and lines[i].strip().startswith(">"):
+                quotes.append(lines[i].strip()[1:].strip())
+                i += 1
+            blocks.append(f"<blockquote><p>{_md_inline(' '.join(quotes))}</p></blockquote>")
+            seen_content = True
+            continue
+
+        # 无序列表
+        if re.match(r"^\s*[-*+]\s+", lines[i]):
+            items = []
+            while i < n:
+                mm = re.match(r"^(\s*)([-*+])\s+(.*)$", lines[i])
+                if not mm:
+                    break
+                items.append((len(mm.group(1)), mm.group(3)))
+                i += 1
+            blocks.append(_md_render_list(items, ordered=False))
+            seen_content = True
+            continue
+
+        # 有序列表
+        if re.match(r"^\s*\d+[.)]\s+", lines[i]):
+            items = []
+            while i < n:
+                mm = re.match(r"^(\s*)(\d+[.)])\s+(.*)$", lines[i])
+                if not mm:
+                    break
+                items.append((len(mm.group(1)), mm.group(3)))
+                i += 1
+            blocks.append(_md_render_list(items, ordered=True))
+            seen_content = True
+            continue
+
+        # 段落（合并连续非空、非块起始行）
+        para = [stripped]
+        i += 1
+        while i < n and lines[i].strip() and not _md_is_block_start(lines[i]):
+            para.append(lines[i].strip())
+            i += 1
+        blocks.append(f"<p>{_md_inline(' '.join(para))}</p>")
+        seen_content = True
+
+    return "\n".join(blocks)
 
 
 def publish_article(title, content_md, wp_url, wp_user, wp_app_password,
-                    status="draft", category_id=None):
+                   status="draft", category_id=None, jsonld_scripts=None):
+    """发布文章到 WordPress。
+
+    content_md 经增强版 md_to_html 转换（去掉首个 H1，WordPress 标题已提供 H1）；
+    jsonld_scripts 不为空时把结构化数据脚本拼到正文开头一并提交。
+    """
     wp_endpoint = wp_url.rstrip("/") + "/wp-json/wp/v2/posts"
     creds = base64.b64encode(f"{wp_user}:{wp_app_password}".encode()).decode()
-    payload = {"title": title, "content": md_to_html(content_md), "status": status}
+    content_html = md_to_html(content_md, strip_h1=True)
+    if jsonld_scripts:
+        content_html = "\n".join(jsonld_scripts) + "\n" + content_html
+    payload = {"title": title, "content": content_html, "status": status}
     if category_id:
         payload["categories"] = [category_id]
     resp = requests.post(
@@ -598,7 +1145,568 @@ def publish_article(title, content_md, wp_url, wp_user, wp_app_password,
         timeout=30,
     )
     resp.raise_for_status()
-    return resp.json()
+    result = resp.json()
+    # 发布成功后自动登记 URL（去重），供 ⑤ 收录检查与流水线读取
+    register_published_url(result.get("link"))
+    return result
+
+
+def register_published_url(url):
+    """把已发布 URL 追加到 data/published_urls.txt（自动去重）。
+
+    返回 True 表示新登记，False 表示已存在或 URL 为空。
+    """
+    url = (url or "").strip()
+    if not url:
+        return False
+    PUBLISHED_URLS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    existing = []
+    if PUBLISHED_URLS_PATH.exists():
+        existing = [
+            line.strip()
+            for line in PUBLISHED_URLS_PATH.read_text(encoding="utf-8").splitlines()
+            if line.strip() and not line.strip().startswith("#")
+        ]
+    if url in existing:
+        return False
+    with PUBLISHED_URLS_PATH.open("a", encoding="utf-8") as f:
+        f.write(url + "\n")
+    return True
+
+
+# ---------- 质量与结构化（P1） ----------
+
+
+def extract_faq(md_text):
+    """从 ## FAQ 小节提取 (question, answer) 列表。
+
+    兼容三种写法：### Q / **Q** / 问句独立成行。
+    """
+    m = re.search(r"^##\s+FAQ\b.*$", md_text or "", flags=re.M | re.I)
+    if not m:
+        return []
+    rest = md_text[m.end():]
+    m2 = re.search(r"^##\s+", rest, flags=re.M)
+    section = rest[:m2.start()] if m2 else rest
+
+    pairs = []
+    for block in re.split(r"\n\s*\n", section):
+        block = block.strip()
+        if not block:
+            continue
+        first = block.split("\n", 1)[0].strip()
+        q, a = None, ""
+        if first.startswith("#"):
+            q = first.lstrip("# ").strip()
+            a = block.split("\n", 1)[1].strip() if "\n" in block else ""
+        elif first.startswith("**") and first.endswith("**"):
+            q = first.strip("*").strip()
+            a = block.split("\n", 1)[1].strip() if "\n" in block else ""
+        elif first.endswith("?"):
+            q = first
+            a = block.split("\n", 1)[1].strip() if "\n" in block else ""
+        if q:
+            pairs.append({"question": q, "answer": re.sub(r"\s+", " ", a).strip()})
+    return pairs
+
+
+def build_checklist(md_text, keyword=None, title=None, paa_list=None,
+                    product_name="fitfeverwear", channel=DEFAULT_CHANNEL):
+    """规则引擎核查清单（确定性、免费），对齐 SKILL.md Step 4 / 渠道内容标准。
+
+    channel 决定检查项集：google 查博客结构、FAQ、内链占位符；
+    facebook / reddit / quora 各按自己的文体查（见 CHANNEL_SPECS）。
+
+    返回 {"checks": [{item, status, detail}], "summary": {...}, "word_count": n}
+    status: pass / warn / fail / skip（skip = 本渠道不适用）
+    """
+    channel = (channel or DEFAULT_CHANNEL).lower()
+    spec = CHANNEL_SPECS.get(channel, CHANNEL_SPECS[DEFAULT_CHANNEL])
+    is_blog = channel == DEFAULT_CHANNEL
+    text = (md_text or "").strip()
+    checks = []
+
+    def add(item, status, detail):
+        checks.append({"item": item, "status": status, "detail": detail})
+
+    def skip(item, detail="本渠道不适用（Google 博客专用）"):
+        checks.append({"item": item, "status": "skip", "detail": detail})
+
+    plain = re.sub(r"[#*`>|\[\]()]", " ", text)
+    words = re.findall(r"[A-Za-z0-9']+", plain)
+    words_lower = [w.lower() for w in words]
+    word_count = len(words)
+
+    # 1. 标题（社交渠道没有 H1，改查开场句）
+    first_line = next((l.strip() for l in text.splitlines() if l.strip()), "")
+    m = re.match(r"^#\s+(.*)$", first_line)
+    title_text = title or (m.group(1).strip() if m else first_line.lstrip("# ").strip())
+    if is_blog:
+        if keyword:
+            ok = keyword.lower() in (title_text or "").lower()
+            add("标题含目标关键词", "pass" if ok else "fail",
+                f"标题「{title_text}」{'含' if ok else '不含'}关键词「{keyword}」")
+        else:
+            add("标题含目标关键词", "warn", "未提供关键词，无法检查")
+        add("标题 ≤60 字符", "pass" if len(title_text) <= 60 else "warn",
+            f"{len(title_text)} 字符")
+    else:
+        # 社交渠道读者扫两行决定去留，开场句必须具体、不能是广告句
+        ad_openers = ("are you looking", "we are a leading", "we are the leading",
+                      "looking for a reliable", "welcome to")
+        low_first = first_line.lower()
+        if any(k in low_first[:120] for k in ad_openers):
+            add("开场句不是广告句", "fail", "开场出现典型广告句，社交渠道会被直接划走")
+        else:
+            add("开场句不是广告句", "pass", "未检测到广告式开场")
+        n_first = len(re.findall(r"[A-Za-z0-9']+", first_line))
+        add("开场句 ≤40 词", "pass" if n_first <= 40 else "warn", f"{n_first} 词")
+
+    # 2. 字数（按渠道区间）
+    w_min, w_max = spec["words"]
+    add(f"字数 {w_min}–{w_max}",
+        "pass" if w_min <= word_count <= w_max else "warn",
+        f"{word_count} 词（{spec['name']}）")
+
+    # 3. 开场真实评论（博客专用：用真实用户声音切入）
+    if is_blog:
+        first_100 = " ".join(words_lower[:100])
+        has_quote = bool(re.search(r'[“"”]', text))
+        has_source = any(k in first_100 for k in
+                         ("reddit", "quora", "review", "customer", "buyer", "thread",
+                          "comment", "said"))
+        if has_quote and has_source:
+            add("开场 100 词内有真实评论原句与来源", "pass", "检测到引号与来源平台提及")
+        else:
+            add("开场 100 词内有真实评论原句与来源", "warn",
+                f"引号：{'有' if has_quote else '无'}；来源平台：{'有' if has_source else '无'}"
+                "（需人工确认）")
+    else:
+        skip("开场 100 词内有真实评论原句与来源")
+
+    # 4. 章节结构：第 2–4 节不出现产品名，第 5 节引出（仅博客）
+    prod = product_name.lower()
+    if is_blog:
+        h2_parts = re.split(r"^##\s+", text, flags=re.M)
+        sections = h2_parts[1:]
+        early = [idx for idx, s in enumerate(sections[:3], start=2) if prod in s.lower()]
+        if early:
+            add("第 2–4 节未出现产品名", "warn",
+                f"第 {early[0]} 节出现了产品名「{product_name}」")
+        else:
+            add("第 2–4 节未出现产品名", "pass",
+                f"前 {min(3, len(sections))} 个 H2 小节未出现产品名")
+        if len(sections) >= 4:
+            has_prod = prod in sections[3].lower()
+            add("第 5 节引出产品", "pass" if has_prod else "warn",
+                "第 5 个 H2 小节" + ("出现" if has_prod else "未出现") + "产品名")
+        else:
+            add("第 5 节引出产品", "warn", f"只有 {len(sections)} 个 H2 小节，不足 5 个")
+    else:
+        skip("第 2–4 节未出现产品名")
+        skip("第 5 节引出产品")
+
+    # 5. 编造风险（数字 + 敏感词）
+    risk_patterns = [
+        (r"\$\s?\d", "价格"),
+        (r"\bMOQ\b", "MOQ"),
+        (r"\b(ISO|CE|OEKO-TEX|GOTS|GRS)\b", "认证"),
+        (r"\b\d+\s?(business\s+)?(days?|weeks?|months?)\b", "交期"),
+        (r"\b(lead time|delivery time|shipping time)\b", "交期"),
+        (r"\b(100\s?%|guaranteed?|guarantee)\b", "绝对化用语"),
+        # 面料用量/起染量这类数字最容易被顺口编出来（"500–1,000 yards per color"）
+        (r"\b\d[\d,]*\s*(?:[–—−-]\s*\d[\d,]*\s*)?(?:yards?|yds?|metres?|meters?)\b",
+         "面料用量/起染量"),
+        # 把没核实的数字包装成行业常识：前后 60 字符内出现 hedge 词即算
+        (r"\b(?:most|typically|usually|generally|average|industry[- ]standard)\b"
+         r"[^.]{0,60}?\d"
+         r"|\b\d[^.]{0,60}?\b(?:most|typically|usually|generally|industry[- ]standard)\b",
+         "泛化行业断言"),
+    ]
+    hits = []
+    for pat, label in risk_patterns:
+        for mm in re.finditer(pat, text, flags=re.I):
+            prefix = text[max(0, mm.start() - 60):mm.start()]
+            hint = "（假设语境）" if CONDITIONAL_RE.search(prefix) else ""
+            hits.append(f"{label}{hint}: {mm.group(0).strip()[:40]}")
+            if len(hits) >= 6:
+                break
+        if len(hits) >= 6:
+            break
+    if hits:
+        add("无编造价格/MOQ/认证/交期/行业数字", "warn",
+            "检测到需人工确认的表述 " + "；".join(hits[:5]))
+    else:
+        add("无编造价格/MOQ/认证/交期/行业数字", "pass",
+            "未检测到价格/MOQ/认证/交期/泛化行业断言")
+
+    # 5b. 待确认占位：拿不准的数字必须留痕，不能凭空写死，也不能带着占位发布
+    pending = PENDING_RE.findall(text)
+    if pending:
+        add("数字无待补占位", "warn",
+            f"{len(pending)} 处待确认，发布前必须处理：" +
+            "；".join(p.strip() for p in pending[:3]))
+    else:
+        add("数字无待补占位", "pass", "无 [confirm: ...] 待补项")
+
+    # 6. FAQ（仅博客；社交帖子不堆 FAQ）
+    if is_blog:
+        faqs = extract_faq(text)
+        add("FAQ ≥3 个问句", "pass" if len(faqs) >= 3 else "warn",
+            f"解析到 {len(faqs)} 个 Q&A")
+        if paa_list:
+            paa_norm = {re.sub(r"\s+", " ", p).strip().lower() for p in paa_list}
+            faq_norm = {re.sub(r"\s+", " ", q["question"]).strip().lower() for q in faqs}
+            matched = len(paa_norm & faq_norm)
+            add("FAQ 来自真实 PAA", "pass" if matched else "warn",
+                f"{matched}/{len(paa_norm)} 条与 PAA 列表匹配" if matched
+                else "FAQ 问句与 PAA 列表无完全匹配（需人工核对）")
+    else:
+        skip("FAQ ≥3 个问句")
+        skip("FAQ 来自真实 PAA")
+
+    # 7. 链接策略（博客放内链占位符；FB 正文不能带链接；Reddit/Quora 最多 1 条）
+    n_placeholder = text.count("[link to ")
+    n_bare = len(re.findall(r"https?://", text)) - n_placeholder
+    if is_blog:
+        add("有内部链接占位符", "pass" if n_placeholder else "fail",
+            f"{n_placeholder} 处" if n_placeholder else "未发现 [link to ...] 占位符")
+    elif channel == "facebook":
+        add("正文不带链接", "pass" if n_bare <= 0 else "fail",
+            "正文无链接（链接放首条评论）" if n_bare <= 0
+            else f"正文出现 {n_bare} 条链接，群组容易当广告删帖")
+    else:
+        add("链接 ≤1 条", "pass" if n_bare <= 1 else "warn", f"正文 {n_bare} 条链接")
+
+    # 8. 结尾动作（博客要 CTA；社交渠道看互动/披露）
+    tail = " ".join(words_lower[-200:])
+    if is_blog:
+        cta_words = ("contact", "quote", "inquiry", "email", "call", "message",
+                     "reach out", "get in touch")
+        hit_cta = any(w in tail for w in cta_words)
+        add("结尾有 CTA", "pass" if hit_cta else "warn",
+            "检测到联系/询盘引导" if hit_cta else "结尾 200 词内未检测到 CTA 用语")
+    elif channel in ("facebook", "facebook-page"):
+        # 群组帖的“CTA”是把评论区带起来：结尾应该有真问题
+        tail_text = text[-260:]
+        add("结尾有互动问题", "pass" if "?" in tail_text else "warn",
+            "结尾有问句，能带起评论" if "?" in tail_text
+            else "结尾没有提问，群组里很难有互动")
+    elif channel == "reddit":
+        disclosed = bool(re.search(r"\bdisclos(e|ure)\b", text, flags=re.I))
+        add("披露了身份", "pass" if disclosed else "fail",
+            "有 Disclosure 行" if disclosed else "没披露身份，被发现账号就废了")
+        skip("结尾有互动问题", "Reddit 不要求提问，但不要硬 CTA")
+    else:
+        add("结尾有适用条件", "pass" if any(
+            k in tail for k in ("depends", "if you", "unless", "however", "but if")
+        ) else "warn", "Quora 答完要说清什么情况下结论会变")
+
+    # 9. 关键词密度
+    if keyword and word_count:
+        kw_count = len(re.findall(r"\b" + re.escape(keyword.lower()) + r"\b",
+                                  " ".join(words_lower)))
+        density = kw_count / word_count * 100
+        add("关键词自然无堆砌", "pass" if density <= 3 else "warn",
+            f"密度 {density:.1f}%（{kw_count}/{word_count} 词）")
+
+    # 10. 场景命中（运动类型）
+    scenario_words = ("yoga", "running", "run", "training", "swim", "swimming",
+                      "gym", "studio", "pool", "workout", "pilates", "cycle")
+    hit = [w for w in scenario_words
+           if re.search(r"\b" + w + r"\b", " ".join(words_lower))]
+    add("命中场景（运动类型）", "pass" if hit else "warn",
+        "命中：" + "、".join(hit[:5]) if hit else "未检测到运动类型关键词")
+
+    summary = {
+        "pass": sum(1 for c in checks if c["status"] == "pass"),
+        "warn": sum(1 for c in checks if c["status"] == "warn"),
+        "fail": sum(1 for c in checks if c["status"] == "fail"),
+        "skip": sum(1 for c in checks if c["status"] == "skip"),
+    }
+    return {"checks": checks, "summary": summary, "word_count": word_count,
+            "channel": channel, "channel_name": spec["name"]}
+
+
+def ai_checklist(md_text, api_key, base_url, model, keyword=None):
+    """AI 深度核查：让模型列出无法自动验证的事实性声明（可选，消耗额度）。"""
+    prompt = (
+        "You are a fact-check editor for a US-market swimwear/activewear brand.\n"
+        "Review the article below and list factual claims that cannot be verified from "
+        "the text itself (numbers, statistics, certifications, prices, MOQ, lead times, "
+        "superlatives, medical/performance claims, and industry generalisations such as "
+        "'most mills' / 'typically' / 'the average factory' paired with a number).\n"
+        "Output ONLY a JSON array: [{\"claim\": \"...\", \"why\": \"...\"}]. "
+        "If none, output [].\n\n"
+        f"Target keyword: {keyword or 'n/a'}\n\n"
+        f"Article:\n{(md_text or '')[:8000]}"
+    )
+    resp = requests.post(
+        f"{base_url}/chat/completions",
+        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+        json={"model": model, "messages": [{"role": "user", "content": prompt}],
+              "temperature": 0.2},
+        timeout=120,
+    )
+    resp.raise_for_status()
+    content = resp.json()["choices"][0]["message"]["content"]
+    m = re.search(r"\[.*\]", content, flags=re.S)
+    if not m:
+        return {"items": [], "raw": content[:500]}
+    try:
+        items = json.loads(m.group(0))
+    except Exception:
+        return {"items": [], "raw": content[:500]}
+    return {"items": items if isinstance(items, list) else [], "raw": ""}
+
+
+def _first_paragraph(md_text):
+    for line in (md_text or "").splitlines():
+        s = line.strip()
+        if s and not s.startswith(("#", "|", ">", "-", "*", "!", "[")):
+            return s
+    return ""
+
+
+def build_jsonld(title, md_text, url, site_url=None, date_published=None,
+                 date_modified=None, image=None, author=None, schema_types=None):
+    """生成 JSON-LD 结构化数据（Article + FAQPage + BreadcrumbList）。
+
+    返回 {"items": [{type, data}], "scripts": ["<script type=\"application/ld+json\">..."]}
+    """
+    site_url = (site_url or "").rstrip("/")
+    schema_types = schema_types or ["Article", "FAQPage", "BreadcrumbList"]
+    out = []
+
+    if "Article" in schema_types:
+        article = {
+            "@context": "https://schema.org",
+            "@type": "Article",
+            "headline": title,
+            "mainEntityOfPage": {"@type": "WebPage", "@id": url},
+            "url": url,
+            "author": {"@type": "Organization", "name": author or "fitfeverwear"},
+            "publisher": {"@type": "Organization", "name": author or "fitfeverwear"},
+            "datePublished": date_published or date.today().isoformat(),
+        }
+        if date_modified:
+            article["dateModified"] = date_modified
+        if image:
+            article["image"] = [image]
+        desc = _first_paragraph(md_text)
+        if desc:
+            article["description"] = desc[:200]
+        out.append(("Article", article))
+
+    faqs = extract_faq(md_text)
+    if "FAQPage" in schema_types and faqs:
+        out.append(("FAQPage", {
+            "@context": "https://schema.org",
+            "@type": "FAQPage",
+            "mainEntity": [
+                {"@type": "Question", "name": q["question"],
+                 "acceptedAnswer": {"@type": "Answer", "text": q["answer"]}}
+                for q in faqs
+            ],
+        }))
+
+    if "BreadcrumbList" in schema_types and site_url:
+        parts = [p for p in urlparse(url).path.split("/") if p]
+        items = [{"@type": "ListItem", "position": 1,
+                  "name": "Home", "item": site_url + "/"}]
+        accum = site_url
+        pos = 2
+        for p in parts:
+            accum += "/" + p
+            name = p.replace("-", " ").replace("_", " ").title()
+            items.append({"@type": "ListItem", "position": pos,
+                          "name": name, "item": accum})
+            pos += 1
+        out.append(("BreadcrumbList", {
+            "@context": "https://schema.org",
+            "@type": "BreadcrumbList",
+            "itemListElement": items,
+        }))
+
+    scripts = [
+        f'<script type="application/ld+json">'
+        f'{json.dumps(obj, ensure_ascii=False, indent=2)}</script>'
+        for _, obj in out
+    ]
+    return {
+        "items": [{"type": t, "data": obj} for t, obj in out],
+        "scripts": scripts,
+    }
+
+
+# ---------- 网站技术检查（PSI / CWV / Schema / 内链） ----------
+
+PSI_API = "https://www.googleapis.com/pagespeedonline/v5/runPagespeed"
+PSI_CATEGORY_LABELS = {
+    "performance": "性能",
+    "accessibility": "无障碍",
+    "best-practices": "最佳实践",
+    "seo": "SEO",
+}
+# (好的阈值, 需改进阈值, 单位) —— 与 Google CWV 标准一致
+CWV_METRICS = {
+    "largest-contentful-paint": ("LCP", 2500, 4000, "ms"),
+    "cumulative-layout-shift": ("CLS", 0.1, 0.25, ""),
+    "interaction-to-next-paint": ("INP", 200, 500, "ms"),
+    "first-contentful-paint": ("FCP", 1800, 3000, "ms"),
+    "server-response-time": ("TTFB", 800, 1800, "ms"),
+}
+
+
+def _run_psi(url, api_key, strategy="mobile", proxies=None):
+    resp = requests.get(
+        PSI_API,
+        params={
+            "url": url,
+            "key": api_key,
+            "strategy": strategy,
+            "category": ["PERFORMANCE", "ACCESSIBILITY", "BEST_PRACTICES", "SEO"],
+        },
+        timeout=120,
+        proxies=proxies,
+    )
+    resp.raise_for_status()
+    lr = resp.json().get("lighthouseResult") or {}
+    cats = lr.get("categories") or {}
+    # scores 以英文分类键（performance / accessibility / best-practices / seo）为键、
+    # 数值分数为值 —— 与 CLI（07_tech_check.py）和 Web UI（app.js）的消费方式一致。
+    scores = {}
+    for key, label in PSI_CATEGORY_LABELS.items():
+        c = cats.get(key) or {}
+        if c.get("score") is not None:
+            scores[key] = round(c["score"] * 100)
+    return {"scores": scores, "audits": lr.get("audits") or {},
+            "finalUrl": lr.get("finalUrl", url)}
+
+
+def _parse_cwv(psi):
+    audits = (psi or {}).get("audits") or {}
+    out = {}
+    for audit_id, (label, good, ni, unit) in CWV_METRICS.items():
+        a = audits.get(audit_id)
+        if not a or a.get("numericValue") is None:
+            continue
+        val = a["numericValue"]
+        rating = "good" if val <= good else ("needs-improvement" if val <= ni else "poor")
+        out[label] = {
+            "value": round(val, 3) if unit == "" else round(val, 1),
+            "display": a.get("displayValue", ""),
+            "good": good,
+            "needs_improvement": ni,
+            "rating": rating,
+            "unit": unit,
+        }
+    return out
+
+
+def _iter_jsonld_objects(data):
+    """递归展开 JSON-LD（含 @graph / 数组）。"""
+    if isinstance(data, list):
+        for item in data:
+            yield from _iter_jsonld_objects(item)
+    elif isinstance(data, dict):
+        yield data
+        for g in (data.get("@graph") or []):
+            yield from _iter_jsonld_objects(g)
+
+
+def _extract_schema(html_text):
+    scripts = re.findall(
+        r'<script[^>]+type=["\']application/ld\+json["\'][^>]*>(.*?)</script>',
+        html_text or "", flags=re.S | re.I,
+    )
+    types, parse_errors = [], 0
+    for s in scripts:
+        s = s.strip()
+        if not s:
+            continue
+        try:
+            data = json.loads(s)
+        except Exception:
+            parse_errors += 1
+            continue
+        for obj in _iter_jsonld_objects(data):
+            t = obj.get("@type")
+            if isinstance(t, list):
+                types.extend(t)
+            elif t:
+                types.append(t)
+    return {"count": len(scripts), "types": sorted(set(types)),
+            "parse_errors": parse_errors}
+
+
+def _check_links(html_text, base_url, proxies=None, max_links=20):
+    """抽内链做 404 检查（默认最多 20 条，HEAD 不支持时回退 GET）。"""
+    base = urlparse(base_url)
+    seen, internal = set(), []
+    for href in re.findall(r'href=["\']([^"\']+)["\']', html_text or "", flags=re.I):
+        if href.startswith(("mailto:", "tel:", "javascript:", "#", "data:")):
+            continue
+        full = urljoin(base_url, href)
+        p = urlparse(full)
+        if p.netloc and p.netloc != base.netloc:
+            continue
+        if full in seen:
+            continue
+        seen.add(full)
+        internal.append(full)
+        if len(internal) >= max_links:
+            break
+
+    broken = []
+    for u in internal:
+        try:
+            r = requests.head(u, timeout=10, proxies=proxies, allow_redirects=True,
+                              headers={"User-Agent": "Mozilla/5.0"})
+            if r.status_code in (405, 501):
+                r = requests.get(u, timeout=10, proxies=proxies, allow_redirects=True,
+                                 headers={"User-Agent": "Mozilla/5.0"})
+            if r.status_code >= 400:
+                broken.append({"url": u, "status": r.status_code})
+        except Exception as e:
+            broken.append({"url": u, "status": "error", "error": str(e)[:120]})
+    return broken
+
+
+def tech_check(url, psi_api_key=None, proxies=None, strategy="mobile",
+               check_links=True, max_links=20, fetch_timeout=30):
+    """网站技术检查：PSI 分数 + CWV + 页面 Schema + 内链 404。
+
+    没有 psi_api_key 时跳过 PSI（其余照做）。
+    """
+    result = {"url": url, "psi": None, "cwv": None, "schema": None,
+              "broken_links": [], "errors": []}
+
+    try:
+        resp = requests.get(url, timeout=fetch_timeout, proxies=proxies,
+                            headers={"User-Agent": "Mozilla/5.0"})
+        resp.raise_for_status()
+        html_text = resp.text
+    except Exception as e:
+        result["errors"].append(f"页面抓取失败: {e}")
+        return result
+
+    result["schema"] = _extract_schema(html_text)
+
+    if check_links:
+        result["broken_links"] = _check_links(html_text, url, proxies, max_links)
+
+    if psi_api_key:
+        try:
+            psi = _run_psi(url, psi_api_key, strategy, proxies)
+            result["psi"] = psi
+            result["cwv"] = _parse_cwv(psi)
+        except Exception as e:
+            result["errors"].append(f"PSI 失败: {e}")
+    else:
+        result["errors"].append("未配置 psi_api_key，已跳过 PSI（其余检查正常）")
+
+    return result
 
 
 # ---------- 收录 ----------
@@ -613,6 +1721,22 @@ def proxy_from_config(cfg):
     return {"http": raw, "https": raw}
 
 
+def friendly_error(e):
+    """把代理类错误翻译成可操作的中文提示（用于 CLI / API 错误展示）。"""
+    msg = str(e)
+    if (isinstance(e, requests.exceptions.ProxyError)
+            or "Unable to connect to proxy" in msg
+            or "ProxyError" in msg):
+        return (
+            f"{msg}\n\n"
+            "提示：config.json 里 proxy 指向的端口连不上（代理软件没启动？）。\n"
+            "Google 相关功能（收录检查 / sitemap 提交 / 效果数据）必须能访问 Google，"
+            "请启动代理软件（Clash 等，默认 7897 端口）后重试；"
+            "若网络本身可直连 Google，把 proxy 留空即可。"
+        )
+    return msg
+
+
 def _gsc_session(credentials_path, proxies=None):
     """构造 Search Console 调用用的凭据 + requests session。
 
@@ -624,7 +1748,8 @@ def _gsc_session(credentials_path, proxies=None):
 
     creds = service_account.Credentials.from_service_account_file(
         credentials_path,
-        scopes=["https://www.googleapis.com/auth/webmasters.readonly"],
+        # 完整权限：提交/删除 sitemap 需要 webmasters（readonly 只能读）
+        scopes=["https://www.googleapis.com/auth/webmasters"],
     )
     if not creds.valid:
         refresh = requests.Session()
@@ -678,6 +1803,226 @@ def check_index(url, site_url, credentials_path, proxies=None):
         "indexStatus": inspection["indexStatusResult"],
         "inspectionLink": inspection.get("inspectionResultLink", ""),
     }
+
+
+# ---------- 站点地图（sitemap） ----------
+
+def _gsc_api_base(site_url):
+    """构造 Search Console API 的站点前缀（URL 需整体 percent-encode）。"""
+    return (
+        "https://www.googleapis.com/webmasters/v3/sites/"
+        f"{requests.utils.quote(site_url, safe='')}"
+    )
+
+
+def list_sitemaps(site_url, credentials_path, proxies=None):
+    """列出 GSC 已提交的 sitemap。"""
+    site_url = _normalize_site_url(site_url)
+    creds, session = _gsc_session(credentials_path, proxies)
+    resp = session.get(
+        f"{_gsc_api_base(site_url)}/sitemaps",
+        headers={"Authorization": f"Bearer {creds.token}"},
+        timeout=30,
+    )
+    resp.raise_for_status()
+    return resp.json().get("sitemap", [])
+
+
+def submit_sitemap(feedpath, site_url, credentials_path, proxies=None):
+    """向 GSC 提交 sitemap（feedpath 为 sitemap 完整 URL，如 https://example.com/sitemap.xml）。
+
+    GSC sitemaps API 提交用 PUT（不是 POST）。
+    """
+    site_url = _normalize_site_url(site_url)
+    creds, session = _gsc_session(credentials_path, proxies)
+    resp = session.put(
+        f"{_gsc_api_base(site_url)}/sitemaps/{requests.utils.quote(feedpath, safe='')}",
+        headers={"Authorization": f"Bearer {creds.token}"},
+        timeout=30,
+    )
+    resp.raise_for_status()
+    # GSC 提交成功时可能返回空 body，不要强解析
+    try:
+        return resp.json()
+    except ValueError:
+        return {"feedpath": feedpath, "status": resp.status_code}
+
+
+def discover_sitemaps(wp_url, proxies=None):
+    """探测 WordPress 站点常见的 sitemap 地址，返回第一个可用的完整 URL。
+
+    先直连（自有站点通常直连可达且更快），直连失败再用代理兜底——
+    避免「代理没开 → 连自己的站点都探测失败」。
+    """
+    candidates = ["/sitemap.xml", "/sitemap_index.xml", "/wp-sitemap.xml"]
+    base = (wp_url or "").rstrip("/")
+    if not base:
+        return None
+    for path in candidates:
+        for px in (None, proxies):
+            try:
+                r = requests.get(base + path, timeout=15, proxies=px)
+            except requests.RequestException:
+                continue
+            if r.status_code == 200 and "sitemap" in r.text.lower():
+                return base + path
+    return None
+
+
+# ---------- 效果数据（Search Analytics） ----------
+
+def get_search_analytics(site_url, credentials_path, proxies=None,
+                         days=28, dimensions=None, row_limit=500):
+    """拉取 Search Analytics（默认按 page 维度），返回 {url: {clicks, impressions, ctr, position}}。
+
+    注意：只包含「已有一定展示/点击」的 URL；从未展示的 URL 不会出现在结果里。
+    """
+    site_url = _normalize_site_url(site_url)
+    creds, session = _gsc_session(credentials_path, proxies)
+    end = date.today()
+    start = end - timedelta(days=days - 1)
+    resp = session.post(
+        f"{_gsc_api_base(site_url)}/searchAnalytics/query",
+        headers={"Authorization": f"Bearer {creds.token}"},
+        json={
+            "startDate": start.isoformat(),
+            "endDate": end.isoformat(),
+            "dimensions": dimensions or ["page"],
+            "rowLimit": row_limit,
+        },
+        timeout=30,
+    )
+    resp.raise_for_status()
+    out = {}
+    for r in resp.json().get("rows", []):
+        keys = r.get("keys") or []
+        if not keys:
+            continue
+        out[keys[0]] = {
+            "clicks": r.get("clicks", 0),
+            "impressions": r.get("impressions", 0),
+            "ctr": r.get("ctr", 0),
+            "position": r.get("position", 0),
+        }
+    return out
+
+
+def _verdict_label(status):
+    """把 GSC indexStatus 转成中文收录标签。
+
+    以 coverageState 为准——verdict=PASS 只表示「可编入索引」，
+    不代表已收录（Crawled/Discovered 状态 verdict 同样是 PASS）。
+    匹配大小写不敏感（GSC 会返回 "Submitted and indexed" 等写法）。
+    """
+    v = (status or {}).get("verdict", "")
+    cov = (status or {}).get("coverageState", "").lower()
+    if "duplicate" in cov:
+        return "重复未收录"
+    if "not indexed" in cov:
+        if "crawled" in cov:
+            return "已抓取未收录"
+        if "discovered" in cov:
+            return "已发现未抓取"
+        return "未收录"
+    if "indexed" in cov:
+        return "已收录"
+    if v:
+        return str(v)
+    return "未知"
+
+
+def backfill_tracking(scored_path, analytics, index_status=None, output_path=None):
+    """把效果数据回填到评分表 M–R 列（已发布URL/收录?/排名/展示次数/点击次数）。
+
+    analytics: {url: {clicks, impressions, ctr, position}}（get_search_analytics 的结果）
+    index_status: {url: {verdict, coverageState, lastCrawlTime}}（check_index 的结果，可选）
+    「询盘数」列留空，由营销人工填写。
+    返回 (输出路径, {"updated": n})
+    """
+    scored_path = Path(scored_path)
+    df = pd.read_excel(scored_path)
+    if "已发布URL" not in df.columns:
+        return scored_path, {"updated": 0, "reason": "评分表缺少「已发布URL」列"}
+    # 确保效果列存在（简化评分表可能还没有这些列，缺失时补齐而不是留空）
+    for col in ("已发布URL", "收录?", "排名", "展示次数", "点击次数"):
+        if col not in df.columns:
+            df[col] = None
+    updated = 0
+    for i in range(len(df)):
+        url = df.at[i, "已发布URL"]
+        if not isinstance(url, str) or not url.strip():
+            continue
+        url = url.strip()
+        stat = (analytics or {}).get(url)
+        idx = (index_status or {}).get(url)
+        if stat is None and idx is None:
+            continue
+        if idx is not None:
+            df.at[i, "收录?"] = _verdict_label(idx)
+        if stat is not None:
+            df.at[i, "排名"] = round(stat.get("position", 0), 1)
+            df.at[i, "展示次数"] = int(stat.get("impressions", 0))
+            df.at[i, "点击次数"] = int(stat.get("clicks", 0))
+        updated += 1
+    out = Path(output_path) if output_path else scored_path
+    df.to_excel(out, index=False)
+    return out, {"updated": updated}
+
+
+# ---------- 索引请求（Indexing API） ----------
+
+def request_indexing(url, credentials_path, proxies=None):
+    """调用 Indexing API 请求 Google 收录指定 URL（type=URL_UPDATED）。
+
+    需要凭据含 https://www.googleapis.com/auth/indexing scope；
+    若凭据无此权限，给出可操作的提示。
+    """
+    from google.auth.transport.requests import Request
+    from google.oauth2 import service_account
+
+    cred_file = Path(credentials_path)
+    if not cred_file.is_absolute():
+        cred_file = BASE_DIR / cred_file
+    scopes = [
+        "https://www.googleapis.com/auth/indexing",
+        "https://www.googleapis.com/auth/webmasters.readonly",
+    ]
+    try:
+        creds = service_account.Credentials.from_service_account_file(
+            str(cred_file), scopes=scopes
+        )
+        if not creds.valid:
+            refresh = requests.Session()
+            if proxies:
+                refresh.proxies.update(proxies)
+            creds.refresh(Request(session=refresh))
+    except Exception as e:
+        raise RuntimeError(
+            f"凭据无 Indexing API 权限：{e}。请到 GCP 控制台启用 Indexing API，"
+            "并在 GSC 属性的「设置 → 用户和权限」里把服务账号加为「用户」。"
+        )
+    session = requests.Session()
+    if proxies:
+        session.proxies.update(proxies)
+    resp = session.post(
+        "https://indexing.googleapis.com/v3/urlNotifications:publish",
+        headers={"Authorization": f"Bearer {creds.token}", "Content-Type": "application/json"},
+        json={"url": url, "type": "URL_UPDATED"},
+        timeout=30,
+    )
+    if resp.status_code == 403:
+        raise RuntimeError(
+            "Indexing API 返回 403：服务账号权限不足。需要两步：\n"
+            "1. GCP 控制台启用 Indexing API"
+            "（https://console.cloud.google.com/apis/library/indexing.googleapis.com）；\n"
+            "2. GSC 该属性的「设置 → 用户和权限」里把服务账号加为 Owner 或 Full user"
+            "（Readonly 不够，Indexing API 只接受完全权限）。"
+        )
+    resp.raise_for_status()
+    try:
+        return resp.json()
+    except Exception:
+        return {"ok": True}
 
 
 # ---------- 配置连通性测试 ----------
@@ -775,3 +2120,526 @@ def test_gsc(site_url, credentials_path, proxies=None):
         hint = f"，请到 GSC 属性设置里把 {email} 加为「用户」" if email else ""
         msg = f"凭据有效，但账号下暂无已授权站点{hint}"
     return {"ok": True, "message": msg, "matched": matched, "sites": site_list}
+
+
+def test_psi(api_key, url="https://example.com", strategy="mobile", proxies=None):
+    """发一次最小 PSI 请求，验证 Google API Key 有效且已启用 PageSpeed Insights API。
+
+    探测目标用轻量页面 example.com（Lighthouse 跑得快，不针对用户站点）；
+    每次调用消耗 1 次 PSI 配额。
+    """
+    if not api_key:
+        return {"ok": False, "error": "请先填写 Google API Key"}
+    try:
+        resp = requests.get(
+            PSI_API,
+            params={"url": url, "key": api_key, "strategy": strategy},
+            timeout=60,
+            proxies=proxies,
+        )
+        try:
+            body = resp.json()
+        except Exception:
+            body = {}
+        err = body.get("error") or {}
+        msg = err.get("message") or ""
+        if resp.status_code == 200:
+            return {"ok": True, "message": "Key 有效，PageSpeed Insights API 已启用"}
+        if resp.status_code == 403 and ("has not been used" in msg or "API_NOT_ENABLED" in msg):
+            return {"ok": False, "error": (
+                "该项目未启用 PageSpeed Insights API：请到 Google Cloud Console → "
+                "API 和服务 → 库，搜索并启用 PageSpeed Insights API（刚启用需等几分钟生效）"
+            )}
+        if resp.status_code in (400, 401):
+            return {"ok": False, "error": f"API Key 无效（HTTP {resp.status_code}: {msg[:150]}）"}
+        if resp.status_code == 429 or "quota" in msg.lower():
+            return {"ok": False, "error": "PSI 配额已用尽或请求过于频繁，请稍后再试"}
+        return {"ok": False, "error": f"HTTP {resp.status_code}: {(msg or resp.text)[:200]}"}
+    except requests.RequestException as e:
+        return {"ok": False, "error": friendly_error(e)}
+
+
+# ---------- 渠道投放：UTM + 台账（F3/F4 的无阻塞部分） ----------
+# 归因的前提是「每条外链都能被认出是谁带的量」。GA4 还没装（站点无任何分析代码），
+# 但 UTM 这一层完全在我们手里：先把链接规范起来，装好 GA4 当天就有数据可归。
+#
+# 关键纪律：**站内自然搜索链接不许标 UTM**。给 Google 自然流量加 utm_source
+# 会把 GA4 里的 Organic Search 劈成两半（一半变成 Referral），等于自毁数据。
+PLACEMENT_CHANNELS = {
+    "facebook-group": {
+        "name": "Facebook 群组", "utm_source": "facebook", "utm_medium": "group",
+        "channel": "facebook",
+        "note": "群组帖正文不放链接，链接放首条评论——但评论里那条链接也要带 UTM。",
+    },
+    "facebook-page": {
+        "name": "Facebook 主页", "utm_source": "facebook", "utm_medium": "page",
+        "channel": "facebook-page",
+        "note": "主页帖可带 1 条链接，直接用带 UTM 的版本。",
+    },
+    "reddit": {
+        "name": "Reddit", "utm_source": "reddit", "utm_medium": "social",
+        "channel": "reddit",
+        "note": "除非被问到否则不贴链接；贴的时候用带 UTM 的版本。",
+    },
+    "quora": {
+        "name": "Quora", "utm_source": "quora", "utm_medium": "social",
+        "channel": "quora",
+        "note": "最多 1 条链接，且必须直接回答问题。",
+    },
+    "google": {
+        "name": "Google 博客（自然搜索）", "utm_source": None, "utm_medium": None,
+        "channel": "google",
+        "note": "自然搜索不标 UTM：标了会把 Organic Search 拆成 Referral，数据反而失真。",
+    },
+}
+
+PLACEMENT_PATH = BASE_DIR / "data" / "placements.xlsx"
+PLACEMENT_COLS = [
+    "日期", "渠道", "内容标题", "目标URL", "带UTM链接", "campaign",
+    "content", "帖子URL", "状态", "备注",
+]
+PLACEMENT_STATUS = ["草稿", "待发", "已发", "失效"]
+
+
+def utm_slug(text, max_len=60):
+    """把中文/英文标题压成 UTM 可用的 slug（小写、连字符、去重连字符）。"""
+    s = str(text or "").strip().lower()
+    s = re.sub(r"[^a-z0-9\u4e00-\u9fff]+", "-", s)
+    return s.strip("-")[:max_len]
+
+
+def build_utm_url(base_url, channel, campaign, content=None):
+    """给投放链接打 UTM。返回 (tagged_url, note)。
+
+    重复打标不会叠加：已有的 utm_* 会被移除后重建。
+    非社交渠道（google 自然搜索）原样返回并给出说明。
+    """
+    from urllib.parse import parse_qsl, urlsplit, urlunsplit, urlencode
+
+    spec = PLACEMENT_CHANNELS.get((channel or "").strip().lower())
+    if spec is None:
+        raise ValueError(
+            f"未知渠道「{channel}」，可选：" + " / ".join(PLACEMENT_CHANNELS)
+        )
+    if not spec["utm_source"]:
+        return base_url, spec["note"]
+
+    url = str(base_url or "").strip()
+    if not url:
+        raise ValueError("目标 URL 不能为空")
+    parts = urlsplit(url)
+    if parts.scheme not in ("http", "https"):
+        raise ValueError("目标 URL 必须是 http/https 完整地址")
+
+    q = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True)
+         if not k.lower().startswith("utm_")]
+    q += [("utm_source", spec["utm_source"]), ("utm_medium", spec["utm_medium"])]
+    slug = utm_slug(campaign)
+    if not slug:
+        raise ValueError("campaign 不能为空（它会成为 utm_campaign，用来区分一次投放）")
+    q.append(("utm_campaign", slug))
+    if content:
+        q.append(("utm_content", utm_slug(content)))
+    tagged = urlunsplit((parts.scheme, parts.netloc, parts.path,
+                         urlencode(q, doseq=True), parts.fragment))
+    return tagged, spec["note"]
+
+
+def _ensure_placement_sheet(path=None):
+    from openpyxl import Workbook
+
+    path = Path(path or PLACEMENT_PATH)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        return path
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "投放台账"
+    ws.append(PLACEMENT_COLS)
+    for cell in ws[1]:
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor="2F5597")
+        cell.alignment = Alignment(vertical="center")
+    widths = [12, 16, 46, 44, 52, 22, 18, 44, 10, 30]
+    for i, w in enumerate(widths, start=1):
+        ws.column_dimensions[get_column_letter(i)].width = w
+    ws.freeze_panes = "A2"
+
+    ch_names = [v["name"] for v in PLACEMENT_CHANNELS.values()]
+    dv_ch = DataValidation(type="list", formula1='"' + ",".join(ch_names) + '"',
+                           allow_blank=True)
+    dv_ch.error = "只能选自台账支持的渠道：" + " / ".join(ch_names)
+    ws.add_data_validation(dv_ch)
+    dv_ch.add("B2:B1000")
+
+    dv_st = DataValidation(type="list", formula1='"' + ",".join(PLACEMENT_STATUS) + '"',
+                           allow_blank=True)
+    dv_st.error = "状态只能选：" + " / ".join(PLACEMENT_STATUS)
+    ws.add_data_validation(dv_st)
+    dv_st.add("I2:I1000")
+    wb.save(path)
+    return path
+
+
+def add_placement(topic, target_url, channel, campaign, content=None,
+                  post_url="", status="草稿", note="", path=None):
+    """往台账追加一行（UTM 链接自动生成并留档）。返回 (path, tagged_url, note)。"""
+    spec = PLACEMENT_CHANNELS.get((channel or "").strip().lower())
+    if spec is None:
+        raise ValueError(f"未知渠道「{channel}」")
+    if str(target_url or "").strip():
+        tagged, umt_note = build_utm_url(target_url, channel, campaign, content)
+    else:
+        # 主页帖/群组帖可能只在正文或首条评论里放链接，登记时允许先空着
+        tagged, umt_note = "", "未填目标 URL，链接列留空；补链接后用同一 campaign 重跑即可"
+    path = _ensure_placement_sheet(path)
+    wb = load_workbook(path)
+    ws = wb.active
+    ws.append([
+        date.today().isoformat(), spec["name"], topic or "", target_url or "",
+        tagged, utm_slug(campaign), utm_slug(content) if content else "",
+        post_url or "", status if status in PLACEMENT_STATUS else "草稿", note or "",
+    ])
+    wb.save(path)
+    return path, tagged, umt_note
+
+
+def load_placements(path=None):
+    """读台账，返回 [dict]（空表返回 []）。"""
+    path = Path(path or PLACEMENT_PATH)
+    if not path.exists():
+        return []
+    wb = load_workbook(path, data_only=True)
+    ws = wb.active
+    rows = list(ws.iter_rows(values_only=True))
+    if not rows:
+        return []
+    header = [str(c) if c is not None else "" for c in rows[0]]
+    out = []
+    for r in rows[1:]:
+        if not any(v not in (None, "") for v in r):
+            continue
+        out.append({h: ("" if v is None else v) for h, v in zip(header, r)})
+    return out
+
+
+def publish_verdict(text, channel=DEFAULT_CHANNEL, keyword=None, paa_list=None,
+                    product_name="fitfeverwear"):
+    """发布前判定（F3 干跑）：能不能发、卡在哪。
+
+    与 ⑥ 核查清单同一套规则，只多做一件事——把「不许发」的条件挑出来：
+    任一 fail、或还有 [confirm: ...] 占位，就不许发。
+    六成内容风险是人判断的，所以这里只拦确定性错误，其余给警告。
+    """
+    chk = build_checklist(text, keyword=keyword, paa_list=paa_list,
+                          product_name=product_name, channel=channel)
+    blockers = [f"{c['item']}：{c['detail']}"
+                for c in chk["checks"] if c["status"] == "fail"]
+    pending = PENDING_RE.findall(text or "")
+    if pending:
+        blockers.append(
+            f"{len(pending)} 处 [confirm: ...] 未处理：" +
+            "；".join(p.strip() for p in pending[:3])
+        )
+    warnings = [f"{c['item']}：{c['detail']}"
+                for c in chk["checks"] if c["status"] == "warn"]
+    return {
+        "ready": not blockers,
+        "blockers": blockers,
+        "warnings": warnings,
+        "checks": chk["checks"],
+        "summary": chk["summary"],
+        "word_count": chk["word_count"],
+        "channel": chk["channel"],
+        "channel_name": chk["channel_name"],
+    }
+
+
+# ---------- GSC 页面漏斗 ----------
+
+FUNNEL_DIAGNOSIS = [
+    # (条件, 诊断) 按顺序命中第一条；只说下一步该改什么，不堆术语
+    (lambda i, c, ctr, pos: i >= 100 and c == 0, "有曝光没点击 → 先改标题与 meta description"),
+    (lambda i, c, ctr, pos: i >= 200 and ctr < 0.01, "CTR <1% → 摘要没说服力，或标题与查询意图不匹配"),
+    (lambda i, c, ctr, pos: pos > 20 and i > 0, "平均排名 >20 → 内容深度/内链不足，先补已收录页"),
+    (lambda i, c, ctr, pos: c > 0 and pos <= 10, "表现正常 → 保持更新，考虑加内链放大"),
+    (lambda i, c, ctr, pos: c == 0 and i == 0, "无数据 → 未收录或没有展示"),
+]
+
+
+def gsc_impression_totals(site_url, credentials_path, proxies=None, days=180):
+    """属性在窗口内的总曝光/点击（不带维度）。
+
+    用途：GSC 的 searchAnalytics 只返回**有展示**的行，空结果有两种解释——
+    代码/凭据错了，或者站点压根还没拿到任何展示。多问一次总量就能区分，
+    否则「漏斗没数据」会被误当成 bug 去查。
+    """
+    site_url = _normalize_site_url(site_url)
+    creds, session = _gsc_session(credentials_path, proxies)
+    end = date.today()
+    start = end - timedelta(days=days - 1)
+    resp = session.post(
+        f"{_gsc_api_base(site_url)}/searchAnalytics/query",
+        headers={"Authorization": f"Bearer {creds.token}"},
+        json={"startDate": start.isoformat(), "endDate": end.isoformat(),
+              "dimensions": [], "rowLimit": 10},
+        timeout=30,
+    )
+    resp.raise_for_status()
+    rows = resp.json().get("rows") or []
+    if not rows:
+        return {"clicks": 0, "impressions": 0, "days": days}
+    r = rows[0]
+    return {"clicks": r.get("clicks", 0),
+            "impressions": r.get("impressions", 0), "days": days}
+
+
+def get_page_funnel(site_url, credentials_path, proxies=None, days=28,
+                    row_limit=1000):
+    """页面级漏斗：每个页面的曝光/点击/CTR/排名 + 带来的 Top 查询。
+
+    比 get_search_analytics 多拉一次 page+query 维度，用来回答「这个页面靠什么词进流量」。
+    """
+    site_url = _normalize_site_url(site_url)
+    page_rows = get_search_analytics(site_url, credentials_path, proxies,
+                                     days=days, dimensions=["page"],
+                                     row_limit=row_limit)
+    creds, session = _gsc_session(credentials_path, proxies)
+    end = date.today()
+    start = end - timedelta(days=days - 1)
+    resp = session.post(
+        f"{_gsc_api_base(site_url)}/searchAnalytics/query",
+        headers={"Authorization": f"Bearer {creds.token}"},
+        json={
+            "startDate": start.isoformat(),
+            "endDate": end.isoformat(),
+            "dimensions": ["page", "query"],
+            "rowLimit": row_limit,
+        },
+        timeout=30,
+    )
+    resp.raise_for_status()
+    queries = {}
+    for r in resp.json().get("rows", []):
+        keys = r.get("keys") or []
+        if len(keys) < 2:
+            continue
+        queries.setdefault(keys[0], []).append({
+            "query": keys[1],
+            "clicks": r.get("clicks", 0),
+            "impressions": r.get("impressions", 0),
+            "position": r.get("position", 0),
+        })
+
+    out = []
+    for url, m in page_rows.items():
+        i = int(m.get("impressions", 0) or 0)
+        c = int(m.get("clicks", 0) or 0)
+        ctr = float(m.get("ctr", 0) or 0)
+        pos = float(m.get("position", 0) or 0)
+        diag = next((d for cond, d in FUNNEL_DIAGNOSIS if cond(i, c, ctr, pos)), "")
+        top = sorted(queries.get(url, []),
+                     key=lambda q: (-q["impressions"], -q["clicks"]))[:5]
+        out.append({
+            "url": url, "clicks": c, "impressions": i,
+            "ctr": round(ctr * 100, 2), "position": round(pos, 1),
+            "diagnosis": diag,
+            "top_queries": [q["query"] for q in top],
+        })
+    out.sort(key=lambda r: (-r["clicks"], -r["impressions"]))
+    return out
+
+
+def save_page_funnel(rows, output_path=None, days=28):
+    """把页面漏斗写成 xlsx（人工看的一张表，别只留在控制台）。"""
+    from openpyxl import Workbook
+
+    output_path = Path(output_path or (BASE_DIR / "data" / "gsc_page_funnel.xlsx"))
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "页面漏斗"
+    head = ["页面", "点击", "曝光", "CTR%", "平均排名", "判断", "Top 查询"]
+    ws.append(head)
+    for cell in ws[1]:
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor="2F5597")
+    for r in rows:
+        ws.append([r["url"], r["clicks"], r["impressions"], r["ctr"],
+                   r["position"], r["diagnosis"], " | ".join(r["top_queries"])])
+    widths = [62, 8, 8, 8, 10, 40, 70]
+    for i, w in enumerate(widths, start=1):
+        ws.column_dimensions[get_column_letter(i)].width = w
+    ws.freeze_panes = "A2"
+    ws.append([])
+    ws.append([f"窗口：最近 {days} 天 · 数据源：GSC Search Analytics · "
+               f"生成时间：{date.today().isoformat()}"])
+    wb.save(output_path)
+    return output_path
+
+
+# ---------- 待接入项（站点顶部横幅） ----------
+#
+# F3/F4 还剩三个外部输入没到位。这些不是代码问题，但使用者打开工具就该
+# 一眼看到「现在能做什么、卡在哪、怎么解」，而不是靠口头交代。
+# 状态四档，别混用：
+#   ready   —— 已就绪，功能可用
+#   missing —— 缺配置 / 站点缺东西，有明确做法
+#   pending —— 需要人定口径，没有技术接入动作
+#   unknown —— 实测失败，不许假装知道
+
+# 只认「真正会加载脚本」的特征。不要写成 googletagmanager\.com —— 很多 WordPress 主题/插件
+# 会输出 <link rel='dns-prefetch' href='//www.googletagmanager.com'>（预取提示，
+# 不代表装了任何统计），只匹配域名会把预取当成 GTM。G- 开头的测量 ID 要区分大小写，
+# 否则会命中 grid 类名里的 g-content / g-taxable。
+ANALYTICS_TAG_RES = [
+    re.compile(r"googletagmanager\.com/(?:gtm\.js|gtag/js)"),
+    re.compile(r"google-analytics\.com/(?:analytics\.js|ga\.js)"),
+    re.compile(r"\bgtag\s*\(\s*['\"]config"),
+    re.compile(r"\bG-[A-Z0-9]{6,12}\b"),   # GA4 测量 ID（区分大小写）
+    re.compile(r"\bUA-\d{4,}-\d+\b"),      # 老 Universal Analytics
+    re.compile(r"\b_gaq\.push\b"),
+]
+ANALYTICS_HINT_RE = re.compile(
+    r"(dns-prefetch|preconnect)[^>]*googletagmanager\.com|(dns-prefetch|preconnect)[^>]*google-analytics\.com",
+    re.I,
+)
+FT_SITE_URL = "https://fitfeverwear.com"
+
+_ANALYTICS_CACHE = {"at": 0.0, "value": None}
+_ANALYTICS_TTL = 1800  # 30 分钟，够用又不至于每次开页都去打站点
+
+
+def probe_analytics_tag(site_url=FT_SITE_URL, timeout=8, use_cache=True):
+    """实测首页 HTML 里有没有统计标签（GA4 / GTM / 老 UA）。
+
+    为什么要实测而不是查配置：标签装在 WordPress 里，config.json 写个 GA4 ID
+    不代表站点真装了；反过来装了也不一定填了 ID。
+    判定只认加载器（gtm.js / gtag/js / analytics.js / 测量 ID），
+    预取提示（dns-prefetch）不算——这个坑 2026-11-14 真实踩过。
+    """
+    now = time.time()
+    if use_cache and _ANALYTICS_CACHE["value"] and now - _ANALYTICS_CACHE["at"] < _ANALYTICS_TTL:
+        return _ANALYTICS_CACHE["value"]
+    checked = time.strftime("%Y-%m-%d %H:%M")
+    result = {"has_tag": None, "hits": [], "has_prefetch_hint": False,
+              "checked_at": checked, "url": site_url,
+              "status_code": None, "evidence": ""}
+    try:
+        resp = requests.get(
+            site_url, timeout=timeout,
+            headers={"User-Agent": "Mozilla/5.0 (compatible; fitfeverwear-seo-tool)"},
+        )
+        html = resp.text or ""
+    except Exception as e:
+        result["evidence"] = f"站点打不开，没能实测（{type(e).__name__}）"
+    else:
+        hits = sorted({m.group(0) for rx in ANALYTICS_TAG_RES for m in rx.finditer(html)})
+        has_hint = bool(ANALYTICS_HINT_RE.search(html))
+        result["has_tag"] = bool(hits)
+        result["hits"] = hits
+        result["has_prefetch_hint"] = has_hint
+        result["status_code"] = resp.status_code
+        if hits:
+            result["evidence"] = f"首页 HTML 命中 {', '.join(hits)}"
+        elif has_hint:
+            # 这个情况必须说清楚，否则一 grep 域名就以为装好了
+            result["evidence"] = (
+                "首页 HTML 只有 dns-prefetch 指向 googletagmanager.com，没有加载器脚本——"
+                f"预取提示不等于装了统计（HTTP {resp.status_code}）"
+            )
+        else:
+            result["evidence"] = (
+                "首页 HTML 里没有 gtag / GTM / UA 加载器，也没有测量 ID"
+                f"（HTTP {resp.status_code}，{len(html)} 字节）"
+            )
+    if use_cache:
+        _ANALYTICS_CACHE.update({"at": now, "value": result})
+    return result
+
+
+def setup_status(cfg=None, site_url=FT_SITE_URL, use_cache=True):
+    """三项待接入的真实状态，给站点顶部横幅用。
+
+    只报告能验证的事：配置键有没有、站点 HTML 里有没有标签。
+    口径那项没法自动验证，就老实标 pending，附三个可选做法。
+    """
+    cfg = cfg or {}
+    items = []
+
+    # 1. Facebook 主页自动发帖
+    page_id = str(cfg.get("fb_page_id") or "").strip()
+    token = str(cfg.get("fb_page_token") or "").strip()
+    fb_ready = bool(page_id and token)
+    missing_keys = [k for k, v in (("fb_page_id", page_id), ("fb_page_token", token)) if not v]
+    items.append({
+        "key": "facebook",
+        "title": "Facebook 主页自动发帖",
+        "state": "ready" if fb_ready else "missing",
+        "state_text": "已就绪" if fb_ready else "缺配置",
+        "blocker": "配置已齐全" if fb_ready else f"config.json 里缺 {' / '.join(missing_keys)}",
+        "impact": ("可一键发到主页（稿件仍需人工确认）" if fb_ready
+                   else "发帖脚本只能干跑：能判断「这条能不能发」，但发不出去；群组帖本来也只能手动发"),
+        "how": [
+            "Meta 开发者后台建应用 → 申请 pages_manage_posts 权限（要过审核）",
+            "换长期 Page Access Token，连同主页 ID 填进 ⚙ 配置页",
+            "群组帖无法自动化：Meta Groups API 已不对第三方开放，链接用 ⑧ 生成后贴首条评论",
+        ],
+        "evidence": "读取 config.json 两个键，" + ("都已填写" if fb_ready else "有空白"),
+    })
+
+    # 2. 站点统计（GA4）
+    probe = probe_analytics_tag(site_url=site_url, use_cache=use_cache)
+    has_tag = probe.get("has_tag")
+    if has_tag is True:
+        ga_state, ga_text = "ready", "已就绪"
+        ga_blocker = "站点已有统计标签"
+        ga_impact = "UTM 带来的流量可以归因；要自动拉数还需 GA4 属性 ID + 服务账号权限"
+    elif has_tag is False:
+        ga_state, ga_text = "missing", "缺配置"
+        ga_blocker = "站点上没有任何统计标签（GA4 / GTM / UA 全无）"
+        ga_impact = "UTM 能生成、能登记，但点进来的人没有统计可记——F4 归因拿不到数据"
+    else:
+        ga_state, ga_text = "unknown", "未能实测"
+        ga_blocker = "站点打不开，这次没测成"
+        ga_impact = "统计标签有无暂时未知，别当成「已经没问题」"
+    items.append({
+        "key": "analytics",
+        "title": "站点统计（GA4）",
+        "state": ga_state,
+        "state_text": ga_text,
+        "blocker": ga_blocker,
+        "impact": ga_impact,
+        "how": [
+            "GA4 后台建媒体资源 → 拿 G-XXXXXXX → 用 gtag 或 GTM 装到 WordPress 头部",
+            "要自动拉数还要：属性 ID + 服务账号（Google Analytics Data API）",
+            "装好后本横幅会自动转绿（实测首页 HTML，不看配置怎么写）",
+        ],
+        "evidence": f"{probe.get('evidence', '')}（实测时间 {probe.get('checked_at', '—')}）",
+    })
+
+    # 3. 询盘口径
+    items.append({
+        "key": "inquiry",
+        "title": "「询盘」判定口径",
+        "state": "pending",
+        "state_text": "待定口径",
+        "blocker": "还没定「什么算一条询盘」",
+        "impact": "「投放 → 询盘」闭环最后一段接不上：知道来了多少人，不知道哪些人真的询了价",
+        "how": [
+            "表单提交：CF7 目前没装 entries 存储，提交不落库，要装插件或接 webhook",
+            "邮件主题词：按主题前缀（如 Inquiry-）归集，需要邮箱 IMAP 权限",
+            "人工标记：投放台账里自己数——最省事，但只能事后补",
+        ],
+        "evidence": "Contact Form 7 在用、无 entries 存储插件；询盘目前只存在于邮箱",
+    })
+
+    counts = {"ready": 0, "missing": 0, "pending": 0, "unknown": 0}
+    for it in items:
+        counts[it["state"]] = counts.get(it["state"], 0) + 1
+    return {
+        "items": items,
+        "counts": counts,
+        "blockers": counts["missing"] + counts["pending"] + counts["unknown"],
+        "checked_at": time.strftime("%Y-%m-%d %H:%M"),
+    }

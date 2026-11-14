@@ -108,6 +108,7 @@ CONFIG_KEYS = [
     "wp_app_password",
     "gsc_site_url",
     "gsc_credentials_path",
+    "psi_api_key",
     "proxy",
 ]
 
@@ -118,6 +119,7 @@ SECRET_KEYS = (
     "u2_flash_api_key",
     "spark_x26_api_key",
     "wp_app_password",
+    "psi_api_key",
 )
 
 
@@ -262,11 +264,11 @@ def test_ai():
         return jsonify({"ok": False, "error": f"连接失败: {e}"}), 400
 
 
-# ---------- 配置项连通性测试（SERP / WordPress / GSC） ----------
+# ---------- 配置项连通性测试（SERP / WordPress / GSC / PSI） ----------
 
 @app.route("/api/test-config", methods=["POST"])
 def test_config():
-    """验证某项配置是否可用。target: serp | wordpress | gsc
+    """验证某项配置是否可用。target: serp | wordpress | gsc | psi
 
     优先用当前表单传入的值，缺失或脱敏（含 ****）时回落到已保存配置，
     与 /api/test-ai 的行为保持一致。
@@ -301,6 +303,13 @@ def test_config():
             or "gsc_credentials.json"
         ).strip()
         result = core.test_gsc(site_url, cred_path, core.proxy_from_config(cfg))
+    elif target == "psi":
+        api_key = (data.get("api_key") or "").strip()
+        if "****" in api_key:
+            api_key = ""
+        if not api_key:
+            api_key = cfg.get("psi_api_key") or ""
+        result = core.test_psi(api_key, proxies=core.proxy_from_config(cfg))
     else:
         return jsonify({"ok": False, "error": "未知的配置项"}), 400
 
@@ -338,8 +347,9 @@ def collect():
     """① 数据采集。
 
     输入二选一：
-      - seed + mode (+competitor)：自动展开成 Google 检索式（dorks）
+      - seed + mode (+competitor) + channels：自动展开成检索式（dorks）
       - queries：自定义检索式，每行一条（优先于 seed）
+    channels 可选 google / facebook / reddit / quora；不传时与旧版一致。
     dry_run=true 时只返回展开后的检索式，不调用搜索接口。
     """
     cfg = load_config()
@@ -348,13 +358,22 @@ def collect():
     competitor = (data.get("competitor") or "").strip()
     queries = [q.strip() for q in data.get("queries", "").split("\n") if q.strip()]
 
+    channels = data.get("channels")
+    if isinstance(channels, str):
+        channels = [c.strip() for c in channels.split(",") if c.strip()]
+    if not channels:
+        channels = None
+
     if not queries and data.get("seed"):
-        queries = core.build_dork_queries(data["seed"], mode=mode, competitor=competitor)
+        queries = core.build_dork_queries(
+            data["seed"], mode=mode, competitor=competitor, channels=channels
+        )
     if not queries:
         return jsonify({"error": "请输入种子关键词或自定义检索式"}), 400
 
     expanded = [
-        {"query": q, "channel": core.describe_query(q)} for q in queries
+        {"query": q, "channel": core.describe_query(q), "platform": core.describe_platform(q)}
+        for q in queries
     ]
 
     if data.get("dry_run"):
@@ -390,7 +409,7 @@ def collect():
             "preview": df.head(20).to_dict("records"),
         })
     except Exception as e:
-        return jsonify({"error": str(e)}), 500
+        return jsonify({"error": core.friendly_error(e)}), 500
 
 
 # ---------- ② 选题评分 ----------
@@ -405,7 +424,7 @@ def scoring():
         out = core.score_topics(input_path, str(DATA_DIR / "topics_scored.xlsx"))
         return jsonify({"ok": True, "file": out.name})
     except Exception as e:
-        return jsonify({"error": str(e)}), 500
+        return jsonify({"error": core.friendly_error(e)}), 500
 
 
 # ---------- ③ 文章生成 ----------
@@ -426,12 +445,18 @@ def generate():
             model=ai["model"],
             paa_list=data.get("paa_list", []),
             product_info=data.get("product_info"),
+            channel=data.get("channel") or core.DEFAULT_CHANNEL,
         )
         out = DATA_DIR / "article_draft.md"
         out.write_text(md, encoding="utf-8")
-        return jsonify({"ok": True, "markdown": md, "file": out.name})
+        return jsonify({
+            "ok": True,
+            "markdown": md,
+            "file": out.name,
+            "channel": data.get("channel") or core.DEFAULT_CHANNEL,
+        })
     except Exception as e:
-        return jsonify({"error": str(e)}), 500
+        return jsonify({"error": core.friendly_error(e)}), 500
 
 
 # ---------- ④ 发布 ----------
@@ -442,6 +467,17 @@ def publish():
     data = request.get_json(force=True)
     if not cfg.get("wp_url") or not cfg.get("wp_user") or not cfg.get("wp_app_password"):
         return jsonify({"error": "请先在「配置」页填写 WordPress 信息"}), 400
+    # 有 URL 时自动生成 JSON-LD（前端也可单独传入 jsonld_scripts）
+    jsonld_scripts = data.get("jsonld_scripts") or None
+    if not jsonld_scripts and data.get("url"):
+        try:
+            built = core.build_jsonld(
+                data.get("title", ""), data.get("content_md", ""), data["url"],
+                site_url=cfg.get("wp_url"),
+            )
+            jsonld_scripts = built.get("scripts") or None
+        except Exception:
+            jsonld_scripts = None
     try:
         result = core.publish_article(
             title=data.get("title", ""),
@@ -450,10 +486,12 @@ def publish():
             wp_user=cfg.get("wp_user", ""),
             wp_app_password=cfg.get("wp_app_password", ""),
             status=data.get("status", "draft"),
+            jsonld_scripts=jsonld_scripts,
         )
-        return jsonify({"ok": True, "id": result.get("id"), "link": result.get("link")})
+        return jsonify({"ok": True, "id": result.get("id"), "link": result.get("link"),
+                        "jsonld": bool(jsonld_scripts)})
     except Exception as e:
-        return jsonify({"error": str(e)}), 500
+        return jsonify({"error": core.friendly_error(e)}), 500
 
 
 # ---------- ⑤ 收录检查 ----------
@@ -471,7 +509,317 @@ def check_index():
         )
         return jsonify({"ok": True, "result": result})
     except Exception as e:
-        return jsonify({"error": str(e)}), 500
+        return jsonify({"error": core.friendly_error(e)}), 500
+
+
+# ---------- ⑤+ 站点地图（sitemap） ----------
+
+def _gsc_paths(cfg):
+    """返回 (site_url, credentials_path, proxies) 三元组，供 GSC 相关路由复用。"""
+    return (
+        cfg.get("gsc_site_url", ""),
+        str(BASE_DIR / cfg.get("gsc_credentials_path", "gsc_credentials.json")),
+        core.proxy_from_config(cfg),
+    )
+
+
+@app.route("/api/sitemaps", methods=["GET"])
+def list_sitemaps():
+    """列出 GSC 已提交的 sitemap。"""
+    cfg = load_config()
+    site_url, cred_path, proxies = _gsc_paths(cfg)
+    try:
+        items = core.list_sitemaps(site_url, cred_path, proxies)
+        return jsonify({"ok": True, "count": len(items), "sitemaps": items})
+    except Exception as e:
+        return jsonify({"error": core.friendly_error(e)}), 500
+
+
+@app.route("/api/sitemaps/discover", methods=["GET"])
+def discover_sitemaps():
+    """探测 WordPress 站点可用的 sitemap 地址。"""
+    cfg = load_config()
+    try:
+        found = core.discover_sitemaps(cfg.get("wp_url", ""), core.proxy_from_config(cfg))
+        return jsonify({"ok": True, "sitemap": found})
+    except Exception as e:
+        return jsonify({"error": core.friendly_error(e)}), 500
+
+
+@app.route("/api/sitemaps/submit", methods=["POST"])
+def submit_sitemap():
+    """提交 sitemap 到 GSC。feedpath 缺省时自动探测站点 sitemap。"""
+    cfg = load_config()
+    data = request.get_json(force=True)
+    feedpath = (data.get("feedpath") or "").strip()
+    if not feedpath:
+        feedpath = core.discover_sitemaps(cfg.get("wp_url", ""), core.proxy_from_config(cfg))
+    if not feedpath:
+        return jsonify({"error": "未提供 sitemap 地址，且自动探测失败（站点无 /sitemap.xml 等）"}), 400
+    site_url, cred_path, proxies = _gsc_paths(cfg)
+    try:
+        core.submit_sitemap(feedpath, site_url, cred_path, proxies)
+        return jsonify({"ok": True, "feedpath": feedpath})
+    except Exception as e:
+        return jsonify({"error": core.friendly_error(e)}), 500
+
+
+# ---------- ⑤+ 效果数据（Search Analytics） ----------
+
+@app.route("/api/analytics", methods=["POST"])
+def analytics():
+    """拉取 Search Analytics（按 page 维度），返回 {url: 效果数据}。"""
+    cfg = load_config()
+    data = request.get_json(force=True)
+    site_url, cred_path, proxies = _gsc_paths(cfg)
+    try:
+        rows = core.get_search_analytics(
+            site_url, cred_path, proxies,
+            days=int(data.get("days", 28)),
+            dimensions=data.get("dimensions") or ["page"],
+            row_limit=int(data.get("row_limit", 500)),
+        )
+        return jsonify({"ok": True, "count": len(rows), "rows": rows})
+    except Exception as e:
+        return jsonify({"error": core.friendly_error(e)}), 500
+
+
+# ---------- ⑤+ 效果回填评分表 ----------
+
+@app.route("/api/backfill", methods=["POST"])
+def backfill():
+    """把效果数据回填到评分表 M–R 列。
+
+    输入：scored_file（评分表路径，默认 data/topics_scored.xlsx）
+    流程：拉取 Search Analytics → 对已发布 URL 逐个查收录 → 回填
+    """
+    cfg = load_config()
+    data = request.get_json(force=True)
+    scored_file = Path(data.get("scored_file") or str(DATA_DIR / "topics_scored.xlsx"))
+    if not scored_file.is_absolute():
+        scored_file = BASE_DIR / scored_file
+    if not scored_file.exists():
+        return jsonify({"error": f"找不到评分表: {scored_file}"}), 400
+    site_url, cred_path, proxies = _gsc_paths(cfg)
+    try:
+        analytics = core.get_search_analytics(site_url, cred_path, proxies)
+        # 对评分表里已登记 URL 逐个查收录状态
+        import pandas as pd
+        df = pd.read_excel(scored_file)
+        index_status = {}
+        for v in df.get("已发布URL", []).dropna().tolist():
+            url = str(v).strip()
+            if not url:
+                continue
+            try:
+                r = core.check_index(url, site_url, cred_path, proxies)
+                index_status[url] = r.get("indexStatus", {})
+            except Exception:
+                continue
+        out, info = core.backfill_tracking(scored_file, analytics, index_status)
+        return jsonify({"ok": True, "file": str(out), **info,
+                        "analytics_count": len(analytics),
+                        "index_count": len(index_status)})
+    except Exception as e:
+        return jsonify({"error": core.friendly_error(e)}), 500
+
+
+# ---------- ⑤+ 索引请求（Indexing API） ----------
+
+@app.route("/api/request-indexing", methods=["POST"])
+def request_indexing():
+    """请求 Google 收录指定 URL（Indexing API，type=URL_UPDATED）。"""
+    cfg = load_config()
+    data = request.get_json(force=True)
+    url = (data.get("url") or "").strip()
+    if not url:
+        return jsonify({"error": "缺少 URL"}), 400
+    site_url, cred_path, proxies = _gsc_paths(cfg)
+    try:
+        result = core.request_indexing(url, cred_path, proxies)
+        return jsonify({"ok": True, "url": url, "result": result})
+    except Exception as e:
+        return jsonify({"error": core.friendly_error(e)}), 500
+
+
+# ---------- ⑥ 质量与技术检查（P1） ----------
+
+@app.route("/api/checklist", methods=["POST"])
+def checklist():
+    """自动核查清单（规则版）；ai=true 时追加 AI 事实核查。
+
+    输入：markdown / keyword / title / paa_list / ai
+    """
+    cfg = load_config()
+    data = request.get_json(force=True)
+    md_text = data.get("markdown", "")
+    if not md_text.strip():
+        return jsonify({"error": "缺少文章内容"}), 400
+    paa = [str(p).strip() for p in data.get("paa_list", []) if str(p).strip()]
+    result = core.build_checklist(
+        md_text,
+        keyword=data.get("keyword") or None,
+        title=data.get("title") or None,
+        paa_list=paa or None,
+        channel=data.get("channel") or core.DEFAULT_CHANNEL,
+    )
+    if data.get("ai"):
+        ai = core.resolve_ai_config(cfg)
+        if not ai["api_key"]:
+            result["ai_error"] = f"请先在「配置」页填写 {ai['name']} API Key"
+        else:
+            try:
+                result["ai_claims"] = core.ai_checklist(
+                    md_text, ai["api_key"], ai["base_url"], ai["model"],
+                    keyword=data.get("keyword") or None,
+                )
+            except Exception as e:
+                result["ai_error"] = core.friendly_error(e)
+    return jsonify({"ok": True, **result})
+
+
+@app.route("/api/jsonld", methods=["POST"])
+def jsonld():
+    """生成 JSON-LD 结构化数据（Article / FAQPage / BreadcrumbList）。"""
+    cfg = load_config()
+    data = request.get_json(force=True)
+    md_text = data.get("markdown", "")
+    title = (data.get("title") or "").strip()
+    url = (data.get("url") or "").strip()
+    if not md_text.strip() or not title or not url:
+        return jsonify({"error": "缺少 title / url / markdown"}), 400
+    built = core.build_jsonld(
+        title, md_text, url,
+        site_url=data.get("site_url") or cfg.get("wp_url"),
+        image=data.get("image") or None,
+        author=data.get("author") or None,
+        schema_types=data.get("schema_types") or None,
+    )
+    return jsonify({"ok": True, "items": built["items"], "scripts": built["scripts"]})
+
+
+@app.route("/api/tech-check", methods=["POST"])
+def tech_check():
+    """网站技术检查：PSI/CWV + Schema 提取 + 死链。
+
+    PSI 需要 psi_api_key（Google API Key，需启用 PageSpeed Insights API）；
+    缺失时只做 Schema 与死链检查。
+    """
+    cfg = load_config()
+    data = request.get_json(force=True)
+    url = (data.get("url") or "").strip()
+    if not url:
+        return jsonify({"error": "缺少 URL"}), 400
+    psi_key = (data.get("psi_api_key") or "").strip()
+    if "****" in psi_key:
+        psi_key = ""
+    if not psi_key:
+        psi_key = cfg.get("psi_api_key") or ""
+    try:
+        result = core.tech_check(
+            url,
+            psi_api_key=psi_key or None,
+            proxies=core.proxy_from_config(cfg),
+            strategy=data.get("strategy", "mobile"),
+            check_links=data.get("check_links", True),
+            max_links=int(data.get("max_links", 20)),
+        )
+        return jsonify({"ok": True, "result": result})
+    except Exception as e:
+        return jsonify({"error": core.friendly_error(e)}), 500
+
+
+# ---------- ⑧ 渠道投放（UTM / 台账 / 干跑） ----------
+
+@app.route("/api/utm", methods=["POST"])
+def utm():
+    """生成带 UTM 的投放链接（不写台账）。"""
+    data = request.get_json(force=True)
+    try:
+        tagged, note = core.build_utm_url(
+            data.get("url", ""), data.get("channel", ""), data.get("campaign", ""),
+            content=data.get("content") or None,
+        )
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    spec = core.PLACEMENT_CHANNELS.get(str(data.get("channel", "")).lower(), {})
+    return jsonify({"ok": True, "url": tagged, "note": note,
+                    "channel_name": spec.get("name", "")})
+
+
+@app.route("/api/placements", methods=["GET"])
+def placements_list():
+    rows = core.load_placements()
+    return jsonify({"ok": True, "count": len(rows), "rows": rows,
+                    "path": str(core.PLACEMENT_PATH)})
+
+
+@app.route("/api/placements", methods=["POST"])
+def placements_add():
+    """生成 UTM 并登记进投放台账。"""
+    data = request.get_json(force=True)
+    try:
+        path, tagged, note = core.add_placement(
+            data.get("topic", ""), data.get("url", ""), data.get("channel", ""),
+            data.get("campaign", ""), content=data.get("content") or None,
+            post_url=data.get("post_url", ""),
+            status=data.get("status") or "草稿",
+            note=data.get("note", ""),
+        )
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    except Exception as e:
+        return jsonify({"error": core.friendly_error(e)}), 500
+    return jsonify({"ok": True, "url": tagged, "note": note, "path": str(path)})
+
+
+@app.route("/api/verify-publish", methods=["POST"])
+def verify_publish():
+    """F3 干跑：按渠道判定这篇稿子能不能发（不碰网络）。"""
+    data = request.get_json(force=True)
+    text = data.get("markdown", "")
+    if not text.strip():
+        return jsonify({"error": "缺少帖子正文"}), 400
+    paa = [str(p).strip() for p in data.get("paa_list", []) if str(p).strip()]
+    result = core.publish_verdict(
+        text, channel=data.get("channel") or core.DEFAULT_CHANNEL,
+        keyword=data.get("keyword") or None, paa_list=paa or None,
+    )
+    return jsonify({"ok": True, **result})
+
+
+# ---------- ⑤+ 页面漏斗 ----------
+
+@app.route("/api/funnel", methods=["POST"])
+def funnel():
+    """页面级漏斗（GSC）：曝光/点击/CTR/排名 + 判断 + Top 查询。"""
+    cfg = load_config()
+    data = request.get_json(force=True)
+    site_url, cred_path, proxies = _gsc_paths(cfg)
+    days = int(data.get("days", 28))
+    try:
+        rows = core.get_page_funnel(site_url, cred_path, proxies, days=days)
+        out = core.save_page_funnel(rows, days=days) if rows else None
+        totals = None if rows else core.gsc_impression_totals(
+            site_url, cred_path, proxies, days=180)
+        return jsonify({"ok": True, "count": len(rows), "rows": rows,
+                        "file": str(out) if out else "", "days": days,
+                        "totals_180d": totals})
+    except Exception as e:
+        return jsonify({"error": core.friendly_error(e)}), 500
+
+
+@app.route("/api/setup-status", methods=["GET"])
+def setup_status():
+    """三项待接入的真实状态（站点顶部横幅）。
+
+    统计标签是实测首页 HTML（带 30 分钟缓存）；?refresh=1 强制重测。
+    """
+    refresh = request.args.get("refresh") in ("1", "true", "yes")
+    try:
+        return jsonify({"ok": True, **core.setup_status(load_config(), use_cache=not refresh)})
+    except Exception as e:
+        return jsonify({"error": core.friendly_error(e)}), 500
 
 
 # ---------- 文件 ----------

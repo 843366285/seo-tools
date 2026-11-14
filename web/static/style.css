@@ -155,6 +155,10 @@ body {
 .card h2 { font-size: 17px; margin-bottom: 8px; display: flex; align-items: center; gap: 10px; }
 .card h3 { font-size: 14px; margin: 18px 0 8px; color: var(--text); }
 
+/* 同一面板内多张卡片之间留出间距（对齐配置页分组间距），避免卡片贴在一起 */
+.panel .card { margin-bottom: 18px; }
+.panel .card:last-child { margin-bottom: 0; }
+
 /* 配置页：每个配置区块独立成框，方便配置人一眼看清边界 */
 .config-group {
   border: 1px solid var(--border);
@@ -169,6 +173,7 @@ body {
 .config-group[data-group="ai"]   { --group-color: #7c3aed; }
 .config-group[data-group="wp"]   { --group-color: #0891b2; }
 .config-group[data-group="gsc"]  { --group-color: #ea580c; }
+.config-group[data-group="psi"]  { --group-color: #16a34a; }
 
 .config-group > h3 {
   display: flex;
@@ -207,6 +212,8 @@ body {
   padding: 2px 10px;
 }
 .config-group .row:last-child { margin-bottom: 6px; }
+/* 测试连接按钮下方的用途提示：紧跟按钮，紧凑一些 */
+.config-group .use-hint { margin: -6px 0 12px; }
 
 .hint { color: var(--muted); font-size: 13px; margin-bottom: 14px; }
 .tag {
@@ -265,10 +272,51 @@ textarea { resize: vertical; }
   flex-wrap: wrap;
 }
 .row label { margin-bottom: 0; }
-.row input { width: 90px; }
+/* 采集面板的语言代码选择框保持窄宽度 */
+#tab-collect .row input { width: 90px; }
 .row select { width: auto; min-width: 220px; }
-.row label.grow { flex: 1; }
+.row label.grow { flex: 1; min-width: 240px; }
+/* ⑦ 面板的文本输入框撑满所属列 */
+.row label.grow input { width: 100%; }
+.row label.grow select { width: 100%; }
+input[type="checkbox"] { width: auto; }
 #collect-competitor { width: 220px; }
+/* 采集渠道勾选行 */
+.channels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  align-items: center;
+  margin: 12px 0 14px;
+  padding: 10px 12px;
+  background: #f8fafc;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.channels .channels-label {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+.channels label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 13px;
+  cursor: pointer;
+}
+.channels .channels-hint {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 12px;
+}
+.channels .channels-hint code {
+  background: #e2e8f0;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 11px;
+}
 .hidden { display: none !important; }
 
 button {
@@ -390,4 +438,96 @@ table.mini code {
   font-size: 12px;
   border-top: 1px solid var(--border);
   margin-top: 24px;
+}
+
+/* 待接入项：右上角按钮（黄底深字；hover 加深成深黄 + 白字，扫一眼就能看到） */
+.btn-setup {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: #facc15;
+  color: #713f12;
+  border: 0;
+  border-radius: 20px;
+  padding: 7px 16px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 2px 10px rgba(202, 138, 4, .45);
+}
+.btn-setup:hover {
+  background: #ca8a04;   /* 黄底加深，白字才看得清（白字配亮黄几乎看不见） */
+  color: #fff;
+  box-shadow: 0 3px 14px rgba(161, 98, 7, .55);
+}
+.btn-setup[hidden] { display: none; }
+#btn-setup-num { font-size: 15px; }
+
+/* 弹窗里的三项详情 */
+.modal.wide { width: min(720px, 92vw); }
+.modal-body.scroll { max-height: 60vh; overflow: auto; word-break: normal; overflow-wrap: anywhere; }
+.setup-body {
+  display: grid;
+  gap: 10px;
+}
+.setup-item {
+  background: #fff;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--warn);
+  border-radius: 8px;
+  padding: 12px 14px;
+}
+/* 三项各一个淡底色 + 同色左边条：Facebook 蓝 / 统计 紫 / 询盘 橙，一眼分开 */
+.setup-item.key-facebook { background: #eff6ff; border-left-color: #2563eb; }
+.setup-item.key-analytics { background: #f5f3ff; border-left-color: #7c3aed; }
+.setup-item.key-inquiry { background: #fff7ed; border-left-color: #ea580c; }
+/* 标题同色相，三项更分得开 */
+.setup-item.key-facebook .setup-item-title { color: #1d4ed8; }
+.setup-item.key-analytics .setup-item-title { color: #6d28d9; }
+.setup-item.key-inquiry .setup-item-title { color: #c2410c; }
+/* 全部就绪时统一转绿（盖过 key 配色，状态优先） */
+.setup-item.ready { background: #f0fdf4; border-left-color: #16a34a; }
+.setup-item.ready .setup-item-title { color: #15803d; }
+.setup-item.unknown { border-left-color: var(--muted); }
+.setup-item-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.setup-item-title { font-weight: 600; font-size: 14px; }
+.setup-state {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+/* 状态标签用实色底白字，比淡色块更抓眼；missing 琥珀 / pending 橙 / unknown 灰 */
+.setup-state.ready { background: #16a34a; color: #fff; }
+.setup-state.missing { background: #d97706; color: #fff; }
+.setup-state.pending { background: #ea580c; color: #fff; }
+.setup-state.unknown { background: #64748b; color: #fff; }
+.setup-line {
+  margin: 3px 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text);
+}
+.setup-line .k { color: var(--muted); }
+.setup-how {
+  margin: 6px 0 4px;
+  padding-left: 20px;
+  font-size: 13px;
+  color: #334155;
+  line-height: 1.6;
+}
+.setup-how li { margin: 2px 0; }
+.setup-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--muted);
 }

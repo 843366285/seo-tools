@@ -12,9 +12,9 @@
 种子关键词
    ↓ ① SERP 采集（dorks 展开 → Google 结果 + People Also Ask）
 原始数据表（Excel，含检索式通道列）
-   ↓ ② 选题评分（7 维加权 + Step 6 回填列）
+   ↓ ② 选题评分（8 维加权 + 渠道列 + Step 6 回填列）
 Top 10 选题
-   ↓ ③ AI 生成文章（按 SKILL.md 标准实时生成）
+   ↓ ③ AI 生成内容（先定渠道：Google 长文 / FB 帖 / Reddit·Quora 回答）
 文章初稿（Markdown）
    ↓ ④ 人工核查（事实 + 数据 + 合规）
 发布 WordPress
@@ -56,6 +56,8 @@ python -m venv .venv
 
 首次使用需在「⚙ 配置」页填入 API Key（仅保存在本机 config.json）。
 
+**文件下载**：⑦ 文件页点「下载」会弹系统「另存为」对话框，默认定位到下载目录（pywebview 的 `ALLOW_DOWNLOADS` 已在 `desktop.py` 中开启）。
+
 ### 方式二：命令行（给技术用）
 
 ```bash
@@ -71,24 +73,51 @@ python scripts/01_serp_collector.py \
 python scripts/01_serp_collector.py \
   --seed "swimwear manufacturer" --mode deep --competitor "competitor.com" --dry-run
 
+# 多平台渠道：把 Facebook 群组帖 / Reddit / Quora 讨论一起采进来
+# 默认渠道 google,reddit,quora；每加一个社交渠道多 1–2 条检索式
+python scripts/01_serp_collector.py \
+  --seed "swimwear manufacturer" --mode standard \
+  --channels google,facebook,reddit,quora
+
+# 只采 Facebook（群组优先，再全站兜底）
+python scripts/01_serp_collector.py \
+  --seed "swimwear manufacturer" --mode plain --channels facebook
+
 # 方式 B：自己给检索式（每行/每个参数一条，优先于 --seed）
 python scripts/01_serp_collector.py \
   --queries "swimwear manufacturer" "how to start a swimwear brand"
 
-# ② 生成选题评分表（打开 Excel 填 D–J 列，K/L 自动算；M–R 列为 Step 6 回填列）
+# ② 生成选题评分表（「渠道」列自动预填，打分列填 1–5，加权分/优先级自动算）
 python scripts/02_topic_scorer.py \
   --input data/serp_raw.xlsx --output data/topics_scored.xlsx
 
-# ③ 生成文章
+# ③ 生成内容（--channel 决定文体：google 长文 / facebook 群组帖 / reddit·quora 回答）
 python scripts/03_article_generator.py \
   --topic "how to start a swimwear brand" \
   --keyword "swimwear manufacturer"
 
-# ④ 发布到 WordPress（先 draft）
+# 同一选题写成 Facebook 群组帖（80–200 词、正文不带链接、结尾提问）
+python scripts/03_article_generator.py \
+  --topic "why small swimwear runs cost more per unit" \
+  --keyword "small run swimwear manufacturer" --channel facebook \
+  --output data/fb_post.md
+
+# ④ 发布到 WordPress（先 draft）；带 --url 时自动附加 JSON-LD 结构化数据
 python scripts/04_wp_publisher.py --file data/article.md --status draft
+python scripts/04_wp_publisher.py --file data/article.md --status draft \
+  --url "https://fitfeverwear.com/blog/your-article"
 
 # ⑤ 查收录
 python scripts/05_gsc_checker.py --url "https://fitfeverwear.com/your-article"
+
+# ⑥ 发布前核查清单（检查项随 --channel 切换）；--ai 追加 AI 事实核查；--json 供程序消费
+python scripts/06_review_checklist.py --file data/article.md \
+  --keyword "swimwear manufacturer" --paa "Is swimwear manufacturing profitable?"
+python scripts/06_review_checklist.py --file data/article.md --ai
+python scripts/06_review_checklist.py --file data/fb_post.md --channel facebook
+
+# ⑦ 网站技术检查（PSI/CWV/Schema/死链；属于工具 ⑥ 面板；PSI 需先配 psi_api_key）
+python scripts/07_tech_check.py --url "https://fitfeverwear.com/"
 ```
 
 ### 方式三：MCP（让 Claude Code / Codex 直接查 SERP）
@@ -108,6 +137,48 @@ claude mcp add fitfeverwear-serper -- D:/fitfeverwear-seo-tool/.venv/Scripts/pyt
 ```
 
 详见 [mcp-server/README.md](mcp-server/README.md)。
+
+### 方式四：自动化流水线（定时任务，无需人工操作）
+
+用 `scripts/run_pipeline.py` 把 ①②⑤ 串起来，配合妙手 automation 定时任务自动执行：
+
+```
+每周一 09:00 自动执行：
+  ① SERP 采集（每个种子词 → Excel 原始数据）
+  ② 选题评分（生成带公式的评分表，「渠道」列已预填，打分列留空待人工）
+  ⑤ GSC 收录检查（对 data/published_urls.txt 里的 URL 逐个查收录）
+  ⑤+ sitemap 提交（探测站点 sitemap，未提交则自动提交到 GSC）
+  ⑤+ 效果回填（拉 Search Analytics 排名/展示/点击 → 回填评分表 M–R 列）
+  → agent 读取报告 → 分析结果 → 推送桌面通知
+  → 输出汇总报告 data/pipeline/YYYY-MM-DD/pipeline_report.md
+```
+
+③ AI 生成 / ④ 发布仍保留人工核查环节（工具不做自动发布）。
+
+**配置种子词**：编辑 `data/pipeline_seeds.json`，每个种子词可单独设 `mode`（plain/standard/deep）和 `gl`/`hl`。
+
+**维护已发布 URL**：在 `data/published_urls.txt` 里每行写一条已发布 URL，下次运行自动查收录。
+
+**手动运行**：
+
+```bash
+python scripts/run_pipeline.py                    # 跑全部种子词
+python scripts/run_pipeline.py --seed "xxx"       # 只跑指定种子词
+python scripts/run_pipeline.py --skip-gsc         # 跳过 GSC 检查
+```
+
+**注册定时任务**（妙手 automation）：
+
+```
+paw automation create \
+  --name "SEO 流水线周报" \
+  --prompt "运行 run_pipeline.py → 读取报告 → 分析结果 → 给出行动建议" \
+  --rrule "RRULE:FREQ=WEEKLY;BYDAY=MO;BYHOUR=9;BYMINUTE=0" \
+  --project-path "D:/fitfeverwear-seo-tool" \
+  --delivery-mode desk
+```
+
+运行后 agent 会自动执行脚本、读取报告、分析结果，并推送桌面通知。
 
 ## 目录结构
 
@@ -129,15 +200,22 @@ fitfeverwear-seo-tool/
 │   ├── 01_serp_collector.py
 │   ├── 02_topic_scorer.py
 │   ├── 03_article_generator.py
-│   ├── 04_wp_publisher.py
-│   └── 05_gsc_checker.py
+│   ├── 04_wp_publisher.py        # 发布（复用 core.md_to_html，支持 --url 自动附 JSON-LD）
+│   ├── 05_gsc_checker.py
+│   ├── 06_review_checklist.py     # P1-② 发布前核查清单（可选 --ai 事实核查）
+│   ├── 07_tech_check.py           # P1-④ 技术检查（PSI/CWV/Schema/死链）
+│   └── run_pipeline.py            # 自动化流水线（①②⑤ 定时任务）
 ├── mcp-server/                    # MCP 服务：把 ① 采集能力暴露给 Claude Code / Codex
 │   ├── server.py                  #   serper_dorks / serper_search / serper_collect
 │   ├── smoke_test.py              #   不耗额度的握手冒烟测试
 │   └── README.md                  #   客户端接入配置
 ├── templates/
-│   └── fitfeverwear-seo-content-SKILL.md   # 标准说明书（唯一事实来源）
+│   ├── fitfeverwear-seo-content-SKILL.md       # 标准说明书（唯一事实来源，含场景矩阵）
+│   └── fitfeverwear-product-page-template.md   # P1-⑤ 产品详情页模板（Gymshark 结构，B2B 适配）
 └── data/                          # 输出目录（自动生成）
+    ├── pipeline_seeds.json        # 自动化种子词配置
+    ├── published_urls.txt         # 已发布 URL 列表（GSC 检查用）
+    └── pipeline/YYYY-MM-DD/       # 每次流水线运行输出
 ```
 
 ## 配置密钥
@@ -154,6 +232,7 @@ fitfeverwear-seo-tool/
 | `spark_x26_api_key` | 讯飞星辰 MaaS 平台（https://maas.xfyun.cn/modelSquare） | 限时免费 / 限量免费额度 |
 | `wp_user` / `wp_app_password` | WordPress 后台 → 用户 → 个人资料 → 应用密码 | 免费 |
 | `gsc_credentials_path` | Google Cloud Console 创建服务账号 | 免费 |
+| `psi_api_key` | Google Cloud Console 建 API Key 并启用 PageSpeed Insights API | 免费（有配额） |
 | `proxy` | ——（可选，配置页可填） | 访问 Google 需代理时填，如 `http://127.0.0.1:7897`；留空走系统代理或直连 |
 
 ### AI 模型服务商（③ 文章生成）
@@ -175,7 +254,7 @@ fitfeverwear-seo-tool/
 
 **密钥来源**：首次生成 `config.json` 时，会自动从 `~/.workbuddy/models.json` 补全 `u2-flash` / `spark-x2.6` / `deepseek-v4-*` 的 Key（只读这几个 id，其他密钥不读取）；之后一律以 `config.json` 为准，手动清空不会被自动写回。
 
-**测连通性**：点「测试连接」会用当前表单参数发一次最小请求，弹窗告知「连接成功」（含服务商 / 模型 / 接口 / 模型回复）或「连接失败」（含 HTTP 状态与报错原因）。
+**测连通性**：每组配置都有「测试连接」按钮，用当前表单参数发一次最小请求验证「是否通」。AI 模型的结果弹窗显示（含服务商 / 模型 / 接口 / 模型回复）；SERP / WordPress / GSC 的结果以绿 ✓ / 红 ✗ 行内显示在按钮旁。SERP 测试会消耗 1 次搜索额度。
 
 ### SERP 数据源（① 数据采集）
 
@@ -188,9 +267,353 @@ fitfeverwear-seo-tool/
 
 两家都是 `X-API-Key` 头 + POST JSON，返回结构高度相似。`core.serp_search()` 已把两者归一化（统一成 `organic` / `peopleAlsoAsk`），因此下游的 dorks 展开、Excel 落盘、通道标注、MCP 工具都无需区分数据源。SerpBase 用 `status == 0` 表示成功（HTTP 200 不代表成功），且失败的搜索不扣费——这一判断已在适配器里处理。
 
+### 采集渠道（多平台）
+
+`--channels` / ① 面板的「采集渠道」勾选，决定去哪个平台捞内容：
+
+| 渠道 | 值 | 展开的检索式 | 默认 |
+|---|---|---|---|
+| Google 通用 | `google` | 原词 / `intitle:` / `inurl:` | ✅ 开 |
+| Facebook | `facebook` | `"词" site:facebook.com/groups`、`"词" site:facebook.com` | ⬜ 关 |
+| Reddit | `reddit` | `"词" site:reddit.com` | ✅ 开 |
+| Quora | `quora` | `"词" site:quora.com` | ✅ 开 |
+
+要点：
+
+- **不需要 Facebook Graph API / Reddit API**——渠道靠 `site:` 限定符在 Google 索引里取公开内容，零额外平台成本。Facebook 优先取**群组帖**（B2B 采购方多在群组里发「looking for a manufacturer」这类询价），再用全站检索兜底。
+- **搜索引擎会放宽 `site:`**：实测 `"swimwear manufacturer" site:facebook.com` 会混进 Alibaba、Reddit 等站外结果（19 条里 10 条站外）。因此每条 organic 结果都带 `on_channel` 校验列，`extract_topics()` 只保留 `on_channel=True` 的 organic 结果，站外噪音不会进入选题池；PAA 问句不受此限制（问题本身有效）。CLI 保存后会提示站外条数。
+- **默认渠道 `google,reddit,quora` 与旧版行为完全一致**（standard 5 条 / deep 9 条）。`plain` 模式下只有显式指定渠道才会展开社交检索。
+- 选题评分表的 `source` 列会标明来源渠道，例如 `Facebook 讨论: "swimwear manufacturer" site:facebook.com/groups`。
+
+### 渠道内容标准（② 渠道列 / ③ 生成 / ⑥ 核查）
+
+同一个选题投不同渠道是**完全不同的文体**：Google 上读者带搜索意图能读 1800 词，FB 群组里读者在刷信息流，两句话没说到自己就划走。标准全文写在 [SKILL.md](templates/fitfeverwear-seo-content-SKILL.md) 的「渠道内容标准」，工具按它切换三处行为：
+
+| 渠道 | 字数 | 结构 | 链接 | ③ 生成 | ⑥ 核查重点 |
+|---|---|---|---|---|---|
+| `google` | 1200–1800 | H2 分节 + FAQ + CTA | 内链占位符 | 长文 | 标题、真实评论、章节结构、FAQ 来源 |
+| `facebook` | 80–200 | 一条具体经验 + 结尾提问 | **正文不带**（放首条评论） | 群组帖 | 开场是否广告句、正文有无链接、结尾有无提问 |
+| `reddit` | 150–400 | 直接给答案 → 展开 → 承认边界 | 除非被问，不带 | 回答 | 披露身份、链接 ≤1 |
+| `quora` | 150–350 | 结论前置 + 分点 + 适用条件 | 最多 1 条 | 回答 | 链接 ≤1、结尾有适用条件 |
+
+- **② 评分表**：新增「渠道」列（按采集来源自动预填，Excel 下拉可改）与「渠道适配」维度（5%，权重从 SEO/GEO 潜力的 5% 拆出）。渠道适配打分看读者状态——同一选题在 Google 有明确搜索意图、在 FB 群组可能没人关心。
+- **③ 生成**：`--channel` / 面板下拉决定文体与字数；渠道的写法定式从 SKILL.md 实时读取，改文档即改行为。
+- **⑥ 核查**：检查项随渠道切换，不适用的项标「—」（`skip`），不再拿博客标准去判一篇 FB 帖不合格。
+- 评分表还加了 1–5 整数校验，避免手填脏数据让加权公式静默算错。
+
+### 数字纪律（未核实数字留 `[confirm: ...]`）
+
+真实生成那篇 FB 群组帖时，模型顺口写了「Most fabric mills won't dye less than 500–1,000 yards per color」——没人核实过的行业数字，发进采购群会被同行当场纠正，账号信誉一次就耗掉。标准写进 [SKILL.md](templates/fitfeverwear-seo-content-SKILL.md)「数字纪律」，工具侧三处配合：
+
+- **③ 生成**：完整规则随系统提示词进（SKILL.md 是唯一来源），用户提示词末尾再压一行 `Numbers: ...`——系统提示词有 5600 字符，模型容易漏掉里面的细节，紧贴着写作指令重复一次的命中率明显更高。
+- **占位格式**：拿不准就写 `[confirm: our fabric mill's dye-lot minimum per colour]`，带 `[confirm:` 前缀方便人搜；发布前补真实值或删句，**带占位的稿子不发**。
+- **⑥ 核查**新增两项：「无编造价格/MOQ/认证/交期/行业数字」（能抓 `500–1,000 yards` 这类面料用量数字和 `most mills` + 数字这类泛化断言，处在 if/say 假设语境的会标注出来）与「数字无待补占位」（`[confirm: ...]` 未清空）。
+
+效果是实测的：同一个选题，改前写出「Most fabric mills won't dye less than 500–1,000 yards per color」，改后变成「Ask any factory for their dye-lot minimum before you compare unit prices」——行业数字没了，判断方法留下了；仍保留的 `200 yards` 被标为「假设语境」，人只需确认它不是我们的真实数字。
+
+
 **在线更新**：右上角「检查更新」会 `git fetch` 远端并对比版本。发现新提交时弹窗列出提交清单，点「立即更新」执行 `git merge --ff-only` 拉平代码，随后自动重启应用、页面自动刷新——不需要重新下载或重装。只做快进合并，本地有未推送提交或改动时会直接报错而不擅自处理；`config.json`、`data/`、凭据文件均在 `.gitignore` 中，更新不会覆盖配置与数据。重启由 `/api/health` 探针确认新进程接管（返回当前运行版本号）后再刷新页面；新进程拉起失败时旧进程会继续提供服务，不会出现「新的没起来、旧的也没了」的真空。`index.html` 引入的 `app.js` / `style.css` 会带上当前提交号（`?v=<commit>`），版本一变缓存即失效，热更新后不会继续读到旧的静态资源。
 
+**有更新自动亮灯**：页面加载时静默检测一次（`silentUpdateCheck`，不弹窗打扰），远端有新提交时「检查更新」按钮自动点亮为琥珀色 + 脉冲光晕，文案变为「发现 N 个新提交」；无更新或检测失败（网络/Git 不可用）时按钮保持原样，静默忽略。手动点击按钮仍走完整检测并弹出更新详情（提交清单 + 立即更新）。按钮状态由 `renderUpdateButton(d)` 统一渲染，自动检测与手动检测共用同一套状态逻辑，避免检测后按钮状态不一致。
+
 **更新目标始终是 `origin/main`**，与当前本地在哪条分支无关。
+
+### 渠道投放：UTM / 台账 / 发帖干跑（⑧）
+
+站外投放贴裸链，GA4 一律记成 Direct 或 Referral，事后分不清是哪个群、哪条帖带来的人。⑧ 面板把「用哪条链接」和「记没记住」做成两个固定动作：
+
+| 渠道键 | `utm_source` | `utm_medium` | 用途 |
+|---|---|---|---|
+| `facebook` | facebook | group | FB 群组帖（链接放首条评论） |
+| `facebook-page` | facebook | page | FB 主页帖 |
+| `reddit` | reddit | social | subreddit 回答 |
+| `quora` | quora | social | 问答回答 |
+| `google` | — | — | 自然搜索，**不加 UTM**（返回原链 + 提示） |
+
+- **UTM 构造**（`core.build_utm_url`）：`utm_campaign` 用选题 slug（小写、空格转 `-`、截断到 60 字符），同一条帖的不同位置用 `utm_content` 区分（`post` / `first-comment` / `answer`）。URL 上已有的 `utm_*` 会被清掉重写，其他参数（如 `?ref=`）原样保留。
+- **为什么不给自然搜索链接打 UTM**：Google 排名页本身已经归在 GA4 的 Organic Search，再打 UTM 会被重新归到某个 campaign 下，Organic 数字凭空缩水——等于自己把数据搞坏。站内互链同理。
+- **台账**（`data/placements.xlsx`）：日期 / 渠道 / 内容标题 / 目标 URL / 带 UTM 链接 / campaign / content / 帖子 URL / 状态 / 备注；渠道与状态是 Excel 下拉（草稿 / 待发 / 已发 / 失效）。发帖后回填帖子 URL 并把状态改成「已发」——F4 归因只能靠这张表。
+- **发帖干跑**（`core.publish_verdict`）：返回 `ready` / `blockers` / `warnings`。规则与 ⑥ 核查同一套，只多做一件判定：**任一检查项 fail、或还有 `[confirm: ...]` 占位，就进 `blockers`，不许发**；其余问题进 `warnings` 由人判断。`scripts/09_fb_publish.py` **默认只判定不发**，加 `--publish` 才真发，且必须在 `config.json` 里配好 `fb_page_id` / `fb_page_token`。
+- **群组帖不能自动发**：Meta 的 Groups API 已不再对第三方开放，自动化只覆盖主页帖；群组仍是手动发帖，链接用 ⑧ 生成后贴首条评论。
+
+```bash
+python scripts/08_utm_tracker.py --url https://fitfeverwear.com/blog/xxx/ --channel reddit \
+  --campaign "Fabric MOQ 11" --record          # 生成 + 登记台账
+python scripts/09_fb_publish.py --file data/post.md            # 干跑，只判定
+python scripts/09_fb_publish.py --file data/post.md --publish  # 真发（需 Page token）
+```
+
+### GSC 页面漏斗（⑤）
+
+⑤ 面板「生成页面漏斗（28 天）」/ `05_gsc_checker.py --funnel`：按 page 维度拉 impressions / clicks / CTR / 平均排名，并按 `FUNNEL_DIAGNOSIS` 给一句诊断（曝光无点击 / CTR 低于 1% / 排名在 20 名外 / 表现正常），结果落 `data/gsc_page_funnel.xlsx`。
+
+表是空的时候先别怀疑代码：GSC 只返回有曝光的页面，接口对空结果给的是空数组。工具会回头再查一次 180 天总曝光——实测本站 180 天曝光 0、点击 0，说明站点还没拿到任何排名，等有曝光这张表自然会有行。
+
+### 右上角「N 项待接入」按钮（点开弹窗看详情）
+
+F3/F4 卡在三项外部输入上（FB 凭据、站点统计、询盘口径）。这些东西不该只写在文档里等人来问，所以页头右上角（「配置就绪」左边）常驻一个**黄底深字**按钮 `3 项待接入`（鼠标移上去变成深黄底 + 白字）：**每次打开站点自动弹一次详情**，同一轮里关掉就不再弹；想再看随时点按钮。弹窗里列三项的现状 / 影响 / 怎么接 / 依据，且三项按 key 分色（Facebook 蓝 / 统计 紫 / 询盘 橙：淡底 + 同色左边条 + 标题同色），状态标签用实色底白字；全部就绪时按钮自动消失，不占位置。
+
+状态不是写死的文案，每项都有判定方式：
+
+| 项 | 判定方式 | 本机实测（2026-11-14） |
+|---|---|---|
+| Facebook 主页自动发帖 | 读 `config.json` 的 `fb_page_id` / `fb_page_token` 是否都有值 | 缺配置 |
+| 站点统计（GA4） | 抓首页 HTML，只认加载器（`gtm.js` / `gtag/js` / `G-` 测量 ID / `UA-`） | 无加载器，只有一条 `dns-prefetch` 提示 |
+| 「询盘」判定口径 | 人工决策项，只能标 `pending` | 待定 |
+
+两个判定上的坑（都真实踩过）：
+
+- `dns-prefetch` / `preconnect` 指向 `googletagmanager.com` 只是主题的预取提示，**不代表装了 GTM**。按域名 grep 会得出「已有统计」的相反结论，所以只匹配加载器脚本。
+- `G-` 开头的 GA4 测量 ID 必须区分大小写匹配，否则会命中 `g-content` / `g-taxable` 这类 CSS 类名。
+
+## 更新记录
+
+### 2026-11-14 · 右上角「待接入项」按钮（把 F3/F4 的外部输入摆到界面上）
+
+**需求**：F3/F4 的阻塞项（FB 凭据、GA4、询盘口径）此前只存在于对话和 TODO.md 里，用工具的人打开界面看不到任何提示，容易以为「渠道投放」已经全通了。要求是在界面上直接看到具体卡在哪，且颜色要醒目。
+
+**实现**：`core.setup_status()` 生成三项状态（`ready` / `missing` / `pending` / `unknown`），`core.probe_analytics_tag()` 实测首页 HTML 判定统计标签（30 分钟缓存，`?refresh=1` 强制重测）；新增 `GET /api/setup-status`；页头右上角加按钮（阴影加亮，扫一眼能看到），点开是加宽弹窗，每项含现状 / 影响 / 接入步骤 / 依据，弹窗内可点「重新检查」；全部就绪时按钮隐藏。
+
+**验证**：接口返回 3 项、`blockers: 3`；按钮与弹窗各截图确认；弹窗可滚动、关闭后不会把加宽样式留给其它弹窗（`closeModal` 里回收 `wide` / `scroll`）。
+
+**修正的一个结论**：此前记录的是「首页 HTML 里没有任何 GA4 / GTM / UA 标签」——更准确的说法是**没有任何加载器脚本**，但页面里确实有一条 `<link rel='dns-prefetch' href='//www.googletagmanager.com'>`。第一版探针按域名匹配，把这条预取提示判成了「已就绪」，正是这次做这块时发现的；现在只认加载器与测量 ID，并把「有预取提示但没有加载器」单独作为一条证据说明。
+
+### 2026-11-14 · 待接入按钮改黄底 + 每次打开站点自动弹一次
+
+**需求**：按钮要黄底醒目；鼠标移上去字体变白色；并且**每次重新打开站点就自动弹窗一次**，另外点击按钮也要能弹窗（怕自动弹一次不够，用户错过就找不回来）。
+
+**实现**：按钮常态 `#facc15` 黄底 + `#713f12` 深字（白字配亮黄几乎看不见），hover 时底色加深到 `#ca8a04`、字色 `#fff`；`loadSetupStatus()` 拿到结果后若仍有未就绪项就 `openSetupModal()` 一次（本轮内不重复弹），按钮 click 事件保留。
+
+**验证**：打开站点截图确认自动弹窗；hover 后取计算样式确认 `rgb(202,138,4)` 底 + `rgb(255,255,255)` 字；刷新页面确认再次自动弹；点按钮确认能再次打开。
+
+### 2026-11-14 · 待接入三项各配一色
+
+**需求**：三项卡在一起时都是「缺配置 / 待定口径」，卡片长得一模一样，看不出谁是谁；要求三项颜色不一样、更显眼，或者加淡一点的背景。
+
+**实现**：按 item 的 `key` 上色——`facebook` 蓝（`#eff6ff` 底 + `#2563eb` 左边条 + `#1d4ed8` 标题）、`analytics` 紫（`#f5f3ff` / `#7c3aed` / `#6d28d9`）、`inquiry` 橙（`#fff7ed` / `#ea580c` / `#c2410c`）；状态标签改实色底白字（ready 绿 / missing 琥珀 / pending 橙 / unknown 灰）；任一项转 `ready` 时整卡转绿（状态优先于 key 配色）。
+
+**验证**：本地截图确认三项分色明显、标签白字可读；`node --check` 通过。
+
+### 2026-11-14 · F3/F4 非阻塞部分：UTM / 投放台账 / 发帖干跑 / 页面漏斗
+
+**需求**：F3（自动发帖）与 F4（GA4 归因）都卡在外部凭据上，但两件事里有一半不依赖凭据——判断「这条帖该贴哪条链接」「能不能发」「哪一页有曝光没点击」。先把这半边做成能用的东西，凭据到位后只需接上最后一环。
+
+**实测到的三个事实**（都是量出来的，不是推测）：
+
+- 站点首页 HTML 里**没有任何 GA4 / GTM / UA 加载器脚本**（只有一条 `dns-prefetch` 预取提示，容易被 grep 误判成已装）——归因链路从源头就没有，装不装工具都拿不到数据。
+- 询盘只存在于邮箱：Contact Form 7 在，但没装 entries 存储插件，表单提交不落库。
+- GSC 属性对得上、接口通，但 **180 天曝光 0 / 点击 0**——站点还没拿到任何搜索曝光，所以页面漏斗必然是空表。
+
+**实现**：
+
+- **`core.py`**：`PLACEMENT_CHANNELS`（渠道 → source/medium/说明，含 `google` 的「不加 UTM」例外）、`utm_slug` / `build_utm_url`（清旧 `utm_*`、保留其他参数）、`_ensure_placement_sheet` / `add_placement` / `load_placements`（台账 + 两列下拉 + 冻结首行）、`publish_verdict`（`ready` 要求 0 fail 且 0 个 `[confirm: ...]`）、`FUNNEL_DIAGNOSIS` / `gsc_impression_totals` / `get_page_funnel` / `save_page_funnel`；`CHANNEL_SPECS` 增加 `facebook-page`（60–150 词、可带 1 条链接）。
+- **脚本**：新增 `08_utm_tracker.py`（生成 + 可选登记 + `--list`）、`09_fb_publish.py`（默认干跑、`--publish` 才发、发前拦占位符、发后写台账）；`05_gsc_checker.py` 增加 `--funnel / --days / --output`，空结果时报 180 天总量并说明不是代码问题。
+- **Web**：新增 ⑧「渠道投放」页（UTM 构造 + 复制 + 登记、台账表、FB 干跑判定），⑤ 加「生成页面漏斗」按钮，③⑥ 渠道下拉补 `facebook-page`；新增四条 API：`/api/utm`、`/api/placements`（GET/POST）、`/api/verify-publish`、`/api/funnel`。
+- **SKILL.md v0.10**：Step 5 增加投放链接纪律（站外必带 UTM、自然搜索与站内互链不加、每条投放登记台账），Step 6 增加页面漏斗；渠道对照表把群组与主页拆成两个渠道键。
+
+**验证**：UTM 生成的 `utm_campaign` 归一正确（`Fabric MOQ 11` → `fabric-moq-11`）、`?ref=` 保留、`google` 返回原链并附说明；干跑对含 `[confirm: ...]` 的 FB 帖返回 `ready: False` 且列出 1 处未处理占位，清空后转 `ready: True`；无 token 时 `--publish` 直接拒绝；页面漏斗空态返回 `count: 0` + 180 天总量；⑧/⑤ 面板截图确认 UTM 结果、台账表、干跑判定、漏斗空态渲染正常，台账已重置为空表 ✅
+
+**待办（等凭据/口径）**：F3 需要 FB 主页 ID + 具有 `pages_manage_posts` 的 Page Access Token；F4 需要 GA4 属性 ID 与安装许可（站点当前无任何统计标签），以及「询盘」的判定口径（表单 / 邮件主题 / 人工标记）。
+
+### 2026-11-14 · F2 补丁：数字纪律（未核实数字留 `[confirm: ...]`）
+
+**需求**：F2 验证时真实生成的一篇 FB 群组帖里出现了「Most fabric mills won't dye less than 500–1,000 yards per color」——没有依据的行业数字。这类句子在博客里只是可疑，在采购群里是**会被同行当面纠正**的错误，所以需要机制层拦截，而不只靠人读到才发现。
+
+**实现**：SKILL.md v0.9 新增「数字纪律」（只写能确认的数字 / 拿不准留 `[confirm: ...]` / 禁止把未核实数字泛化成 `most mills` 式行业常识 / 发布前清零占位），并同步 Step 2 维度表（8 维）与 Step 3–4 的禁止项、核查项；`core.py` 在生成提示词末尾注入 `NUMBER_REMINDER`，核查清单新增「泛化行业断言 + 面料用量数字」检测与「数字无待补占位」一项，`ai_checklist` 的核查提示同步加入泛化断言。
+
+**验证**：旧稿（含 500–1,000 yards）→ 三项命中；改后（留占位）→ 仅报 `[confirm: ...]` 待补；真实重跑同一选题 → 行业数字消失、改写为判断方法，`200 yards` 标为「假设语境」；四渠道提示词各注入 `NUMBER_REMINDER` 一次，Google 侧任务行 / PAA-as-FAQ / `# Required structure` 均未变 ✅
+
+### 2026-11-14 · F2 渠道维度（评分表渠道列 + 渠道内容标准）
+
+**需求**：F1 把 Facebook / Reddit / Quora 的内容采进来了，但下游还是只认 Google——评分表没有渠道概念，生成器只会写 1200–1800 词长文，核查清单拿博客标准去判 FB 帖。F2 把渠道打通到「评分 → 生成 → 核查」三处。
+
+**实现**：
+
+- **评分表渠道列**（`core.score_topics`）：`extract_topics` 输出新增 `channel`，落表时映射成 `渠道` 列（Google 通用 / Facebook / Reddit / Quora），带 Excel 下拉校验；评分列加 1–5 整数校验；列位置改为动态计算（`score_start = len(columns) + 1`），以后再加维度不用改代码。顺手修了 A 列宽度 8 的老 bug（选题标题最长，应为 60）。
+- **渠道适配维度**（`core.SCORE_COLS`）：新增 8 个维度、权重 20/20/20/15/5/10/5/5（`SEO/GEO 潜力` 10%→5%，拆出 `渠道适配` 5%）。理由：渠道适配本质是 SEO/GEO 潜力在不同渠道形态下的拆分，不动商业距离这类核心维度的权重。
+- **渠道内容标准**（SKILL.md 新增章节）：Google 博客 / Facebook 群组 / Facebook 主页 / Reddit / Quora 五份写法，含字数、结构、链接策略、披露要求、禁止项，以及「来自哪个渠道的选题优先投回哪个渠道」等 4 条选择规则。
+- **生成器按渠道切换**（`core.generate_article(channel=)`）：`CHANNEL_SPECS` 定义每渠道的 task / 字数 / 链接提示；非 Google 渠道额外把 SKILL 对应小节原文塞进提示词，并且不再注入 H2 结构与 FAQ 要求。CLI `--channel`、`/api/generate` 的 `channel`、③ 面板下拉三处同步。
+- **核查清单按渠道切换**（`core.build_checklist(channel=)`）：博客查标题/真实评论/H2 结构/FAQ/内链/CTA；FB 查「开场不是广告句、字数 80–200、正文不带链接、结尾有提问」；Reddit 查披露行；Quora 查适用条件。不适用的项返回 `skip`，前端渲染成「—」并单独计数。
+- **`02_topic_scorer.py` 去重**：删掉脚本里那份过期的评分实现（还是 F1 之前的 `extract_topics`，没有渠道、没有 `on_channel` 过滤），改为直接调用 `core.score_topics`，与 Web ② 面板同源。
+
+**验证**：
+
+- 评分表：新旧数据各跑一遍，`渠道` 列正确（Google 通用 / Facebook / Reddit），站外 organic 不进表，公式 `=0.2*E2+…+0.05*L2`，两个 dataValidation 生效 ✅
+- 提示词：四渠道逐一捕获请求体，Google 与旧版逐字一致；FB/Reddit/Quora 带渠道标准且不含 `# Required structure` ✅
+- 核查：同一篇 FB 帖在 google 渠道下 2 项不通过（标题、内链），切到 facebook 渠道后 0 不通过 / 5 不适用 ✅
+- **真实生成**：`--channel facebook` 生成 168 词群组帖，开头是具体场景、正文无链接、结尾两个提问，⑥ 核查 7 通过 / 1 警告 / 0 不通过 ✅
+- API：`/api/checklist` 带 `channel` 返回 `channel_name` 与 `skip` 计数；`/api/scoring` 正常出表 ✅
+- 前端：`node --check` 通过；②③⑥ 三个面板截图确认下拉与维度表渲染正常 ✅
+
+### 2026-11-14 · F1 采集渠道（Facebook / Reddit / Quora）
+
+**需求**：Google 单点闭环打通后，选题池需要更多真实采购意图来源。先做**数据源**：把 Facebook 群组帖、Reddit、Quora 的公开讨论一起采进来。
+
+**实现**：
+
+- **`core.build_dork_queries()` 支持 `channels`**：新增 `SERP_CHANNELS`（google / facebook / reddit / quora）与 `DEFAULT_CHANNELS = ["google", "reddit", "quora"]`。Facebook 展开两条——`site:facebook.com/groups` 优先（B2B 询价多在群组）+ `site:facebook.com` 兜底。不传 `channels` 时行为与旧版逐条一致。
+- **`on_channel` 域名校验**：`CHANNEL_DOMAINS` + `is_on_channel()`，每条 organic 结果落盘时标 `platform` 与 `on_channel`；`extract_topics()` 丢弃 `on_channel=False` 的 organic 行（PAA 保留）。原因见「经验与踩坑」第 13 节。
+- **`describe_platform()`**：把检索式翻译成人话（`Facebook 群组` / `Facebook 主页` / `Reddit 讨论` …），① 面板的检索式预览表因此多了一列「平台」。
+- **CLI / Web / MCP 三层同步**：`01_serp_collector.py --channels`、`/api/collect` 的 `channels`、`serper_dorks` / `serper_collect` 的 `channels` 参数；`run_pipeline.py` 从 seed 配置读渠道。
+- **Web UI**：① 面板新增「采集渠道」勾选组，切换渠道即时清空旧预览并重算调用次数。
+
+**验证**：
+
+- 默认行为回归：`standard` 仍 5 条、`deep` 仍 9 条且顺序与旧版一致 ✅
+- 真实采集：`--channels google,facebook` 2 次调用采到 9 条 FB 群组帖，含真实采购意图（`Local manufacturer for swimwear needed?`、`I'm looking for a manufacturer for a small run of swimwear`、`any swim wear producing factory?`、`Who manufactures high-quality boardshorts and swimwear?`）✅
+- 噪音过滤：`site:facebook.com` 宽检索命中 19 条，其中 10 条站外（Alibaba / reddit / google.com/goto），过滤后剩 9 条纯 FB ✅
+- 旧数据兼容：无 `platform` / `on_channel` 列的旧 Excel 走 fallback，不报错 ✅
+- 前端：`node --check` 通过，预览表「平台」列渲染正常 ✅
+
+### 2026-11-14 · P1 内容质量（核查清单 + JSON-LD + 技术检查 + 详情页模板）
+
+**需求**：P0 合上 Google 闭环后，继续做内容质量——Markdown 渲染增强、发布前自动核查、结构化数据、技术体检、详情页内容模板。
+
+**实现**：
+
+- **md_to_html 增强**（`core.md_to_html`）：从正则替换重写为块级解析，支持 H1–H6、粗斜体、链接、图片、有序/无序列表（含嵌套）、引用块、GFM 表格、围栏代码块、行内代码、分隔线；`strip_h1=True` 去掉首个 H1（WordPress 标题已提供 H1）。`04_wp_publisher.py` 改为复用 core 版本，删掉重复的极简实现。
+- **自动核查清单**（`core.build_checklist` / `core.ai_checklist`，CLI `scripts/06_review_checklist.py`）：规则版逐项核查 SKILL.md Step 4（标题关键词、字数 1200–1800、开场真实评论、第 2–4 节无产品名、第 5 节引出产品、无编造价格/MOQ/认证/交期、FAQ ≥3 且来自 PAA、内部链接占位符、结尾 CTA、关键词密度 ≤3%、场景命中）；`--ai` 追加 AI 深度事实核查。
+- **结构化数据**（`core.build_jsonld`）：自动生成 Article / FAQPage / BreadcrumbList，发布时拼在正文开头提交给 WordPress；FAQ 从 `## FAQ` 小节提取。
+- **技术检查**（`core.tech_check`，CLI `scripts/07_tech_check.py`）：PSI 四分类分数 + CWV 五项（LCP/CLS/INP/FCP/TTFB）+ 页面 JSON-LD 提取 + 内链 404。无 `psi_api_key` 时跳过 PSI，其余照做。
+- **详情页模板**（`templates/fitfeverwear-product-page-template.md`）：参考 Gymshark PDP 结构（首屏 / 产品故事 / 面料工艺 / 版型尺码 / 质量认证 / 定制打样 / 合作流程 / FAQ / CTA），按 B2B 询盘目标改造。
+- **Web API**（`app.py`）：新增 `/api/checklist`、`/api/jsonld`、`/api/tech-check`；`/api/publish` 支持 `url` 自动生成 JSON-LD 并返回 `jsonld` 标志。
+- **Web UI**：新增 ⑥「质量与技术检查」面板（核查清单 / JSON-LD 预览复制 / 技术检查）。
+- **配置**：`config.example.json` 与配置白名单新增 `psi_api_key`（Google API Key，需启用 PageSpeed Insights API）。
+
+**验证**：
+
+- md_to_html：14 项断言全过（嵌套列表闭合已修复）✅
+- 核查清单：CLI + API 双路跑通，12 通过 / 1 警告 / 0 不通过 ✅
+- JSON-LD：生成 3 个对象（Article/FAQPage/BreadcrumbList），FAQ 3 条正确提取 ✅
+- 技术检查：真实站点 `fitfeverwear.com` 跑通 Schema + 死链（PSI 待配 Key）✅
+- 发布链路：`/api/publish` 带 `url` 时自动调用 `build_jsonld` 并附加 ✅
+- 前端：`node --check` 语法通过，⑥ 面板控件渲染正常 ✅
+
+### 2026-11-14 · P0 Google 闭环（sitemap 提交 + 效果回填 + 索引请求）
+
+**需求**：把 Google 闭环真正合上——sitemap 提交到 GSC、⑤ 扩展效果数据（排名/展示/点击）、效果自动回填评分表 M–R 列、发布后自动登记 URL、CLI③ 接入 SKILL.md、索引请求自动化。
+
+**实现**：
+
+- **sitemap 提交**（`core.list_sitemaps` / `submit_sitemap`）：探测站点 sitemap（直连优先、代理兜底）→ 查 GSC 已提交列表 → 未提交则 PUT 提交。提交用完整 `webmasters` scope（readonly 只能读），容忍空响应体。
+- **效果数据**（`core.get_search_analytics`）：Search Analytics API 按 page 维度拉近 28 天排名/展示/点击/CTR。
+- **回填评分表**（`core.backfill_tracking` + `_verdict_label`）：把效果数据写回评分表 M–R 列（已发布URL/收录?/排名/展示次数/点击次数），「询盘数」留空人工填。收录标签以 `coverageState` 为准、大小写不敏感（`verdict=PASS` 不代表已收录）。
+- **发布自动登记**（`core.register_published_url`）：④ 发布成功后自动把 URL 追加到 `data/published_urls.txt`（去重）。
+- **CLI③ 接入 SKILL.md**（`scripts/03_article_generator.py`）：删除硬编码 SYSTEM_PROMPT，改调 `core.generate_article`，与 Web 面板完全同源。
+- **索引请求**（`core.request_indexing`）：Indexing API 请求收录（type=URL_UPDATED），403 时给出 GCP + GSC 两步授权提示。
+- **流水线**（`scripts/run_pipeline.py`）：新增 ⑤+ sitemap 提交与 ⑤+ 效果回填两个步骤，报告新增对应小节；`--skip-sitemap` / `--skip-backfill` 可跳过。
+- **Web API**（`app.py`）：新增 `/api/sitemaps`、`/api/sitemaps/discover`、`/api/sitemaps/submit`、`/api/analytics`、`/api/backfill`、`/api/request-indexing`。
+- **错误提示**（`core.friendly_error`）：代理类错误翻译成可操作中文提示，CLI 与 Web API 共用。
+
+**验证**：
+
+- sitemap：真实提交 `https://fitfeverwear.com/sitemap.xml` 成功，流水线复跑显示「已存在」✅
+- 收录检查：真实 URL `https://fitfeverwear.com/` 返回 `Submitted and indexed` → 标签「已收录」✅
+- 回填逻辑：mock + 真实数据组合验证，列补齐修复后通过 ✅
+- Search Analytics：API 调通（站点暂无展示数据，返回 0 条属正常）✅
+- Indexing API：代码逻辑验证通过；真实调用 403，**待人工授权**（GCP 启用 API + GSC 加 Owner/Full user）⚠
+
+**注意**：Google 相关功能必须能访问 Google，需代理可用；`friendly_error` 会在代理不可用时给出提示。
+
+### 2026-11-14 · 检查更新自动亮灯（有更新一眼可见）
+
+**需求**：右上角「检查更新」按钮要在打开页面时自动检测是否有更新；有更新就亮起来，用户不用手动点也知道；无更新则保持原样。
+
+**实现**：
+
+- `web/static/app.js`：
+  - 新增 `silentUpdateCheck()`——页面加载时静默调用 `/api/update`，只更新按钮亮灯状态、不弹窗；网络/Git 不可用时静默忽略，保持按钮原样。
+  - 新增 `renderUpdateButton(d)`——统一渲染按钮状态：`behind > 0` 时加 `.has-update` class、文案改为「发现 N 个新提交」；否则移除 class、恢复「检查更新」。自动检测与手动检测共用此函数，避免状态不一致。
+  - `checkUpdate()`：检测完成后调用 `renderUpdateButton(d)` 同步亮灯；检测失败（异常）时恢复原样。原来 finally 里强制重置文案会覆盖亮灯，已移除。
+  - 初始化处调用 `silentUpdateCheck()`。
+- `web/static/style.css`：新增
+  ```css
+  .btn-ghost.has-update {
+    background: #fbbf24;
+    border-color: #f59e0b;
+    color: #1f2937;
+    font-weight: 700;
+    animation: update-pulse 1.6s ease-in-out infinite;
+  }
+  @keyframes update-pulse {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(251, 191, 36, .55); }
+    50% { box-shadow: 0 0 0 8px rgba(251, 191, 36, 0); }
+  }
+  ```
+  琥珀色 + 脉冲光晕，在深蓝顶栏上醒目；hover 时略变亮。
+
+**验证**：`node --check` 语法通过；本地起 `python app.py` + 浏览器实测——注入 mock 响应（`behind: 2`）后调用 `silentUpdateCheck()`，按钮自动亮灯「发现 2 个新提交」且无弹窗；点击按钮亮灯 + 弹出更新详情（原有逻辑完好）；无更新 / 网络失败时保持原样。截图确认视觉效果。验证用的临时服务与浏览器标签页已清理。
+
+**注意**：真实亮灯需本机网络能访问 GitHub（`git fetch`）；静态资源带 `?v=<commit>` 版本戳，提交后缓存自动失效。
+
+### 2026-11-14 · 头部吸顶（滚动时浮动固定）
+
+**需求**：页面向下滚动时，顶部「品牌栏 + 标签页」整块吸附在窗口顶部，不随内容滚走。
+
+**实现**：
+
+- `web/templates/index.html`：用 `<div class="header-wrap">` 把 `.topbar` 和 `.tabs` 整体包一层（两者合并为一个sticky 单元，避免分别吸顶时标签页需要动态计算顶栏高度）。
+- `web/static/style.css`：新增
+  ```css
+  .header-wrap {
+    position: sticky;
+    top: 0;
+    z-index: 100;
+    box-shadow: 0 2px 8px rgba(0,0,0,.08);
+  }
+  ```
+  阴影只在吸顶后体现"浮起"感，不需要可删掉 `box-shadow` 一行。
+
+**验证**：本地起 `python app.py`，切到「⚙ 配置」页（内容足够长），`window.scrollTo(0, 400)` 后 `.header-wrap` 的 `getBoundingClientRect().top === 0`，截图确认顶栏 + 标签页固定、内容从下方穿过。验证用的临时服务与浏览器标签页已清理。
+
+**注意**：已打开的桌面窗口需重启应用（或刷新页面）才能看到效果；静态资源带 `?v=<commit>` 版本戳，提交后缓存自动失效。
+
+### 2026-11-14 · 配置页改造：测试按钮 + 区块化 + 彩色标识
+
+**需求**：配置页每组配置都要能单独验证「是否通」，且区块边界清晰、一眼可辨。
+
+**实现**：
+
+- **每组配置加「测试连接」按钮**：SERP 数据源 / WordPress / Google Search Console 三组各加按钮（AI 模型原有，保持不动）。点击后用当前表单值（脱敏值或空则回落已保存配置）发一次最小请求，结果以绿 ✓ / 红 ✗ 行内显示在按钮旁，无需弹窗。
+  - SERP：发 1 次真实搜索（消耗 1 次额度），返回自然结果与 PAA 条数。
+  - WordPress：先探站点 `/wp-json` 可达，再用应用密码发只读请求 `GET /wp-json/wp/v2/posts?per_page=1` 校验凭据；401 单独提示「用户名或应用密码不正确」。
+  - GSC：加载凭据文件并调 `sites().list()`，校验凭据有效性与所填站点是否匹配。
+  - 后端新增 `POST /api/test-config`（`target`: `serp` | `wordpress` | `gsc`），核心逻辑在 `core.py` 的 `test_serp` / `test_wordpress` / `test_gsc`。
+- **区块化**：各组配置各自包进 `.config-group`，加 1px 圆角边框 + 浅灰底，标题下加分隔线，区块间留 18px 间距；「保存配置」按钮留在框外底部。
+- **彩色标识**：每组一个主题色（SERP 蓝 / AI 紫 / WordPress 青 / GSC 橙 / PSI 绿），左侧 3px 彩色竖条 + 标题前圆形序号徽标（1–5）+ 右侧用途标签（数据采集 / 文章生成 / 发布 / 收录检查 / 技术检查）。
+- **用途提示**：每组「测试连接」按钮下方加一行说明该配置主要用于哪一步，如「此配置主要用于「③ 文章生成」」，与 AI 测试弹窗的「该模型已可用于「③ 文章生成」」表述一致，配置人一眼知道这个 Key 是为哪一步服务的。
+
+**验证**：Python / JS 语法检查通过；用 Flask 测试客户端实测所有错误分支（空 Key、缺字段、凭据文件不存在、未知 target）与成功分支（mock 验证 SERP / WP / GSC 解析逻辑）；真实浏览器渲染确认区块框、彩色标识与用途提示效果。临时服务与浏览器标签页已清理。
+
+**注意**：已打开的桌面窗口需重启应用（或刷新页面）才能看到效果；静态资源带 `?v=<commit>` 版本戳，提交后缓存自动失效。
+
+### 2026-11-14 · PageSpeed Insights 配置补「测试连接」
+
+**需求**：配置页 5 组配置里只有 PSI（⑤ 技术检查）没有测试按钮，补齐保持一致；PSI 最常见的失败是「Key 有效但项目未启用 PageSpeed Insights API」（403 `has not been used`），需要一键验证。
+
+**实现**：
+
+- `web/templates/index.html`：PSI 分组加「测试连接」按钮 + 行内绿 ✓ / 红 ✗ 状态位。
+- `web/static/app.js`：复用通用 `testConfig("psi", ...)`，读当前表单 Key（脱敏或空由后端回落已保存配置）。
+- `app.py`：`/api/test-config` 新增 `target: psi` 分支，走配置里的代理（`core.proxy_from_config`）。
+- `core.py`：新增 `test_psi()`——用轻量页面 `example.com` 发 1 次最小 PSI 请求（消耗 1 次配额）；403 + `has not been used` 提示「到 Google Cloud Console 启用 PageSpeed Insights API」，400/401 提示 Key 无效，429 提示配额，代理类错误走 `friendly_error`。
+
+**验证**：Python / JS 语法检查；Flask 测试客户端 mock `requests.get` 实测各分支（成功 / 403 未启用 / 400 Key 无效 / 429 配额 / 代理异常 / 空 Key 回落已保存配置）。
+
+### 2026-11-14 · ⑥ 质量与技术检查卡片间距
+
+**需求**：⑥ 标签页三张卡片（核查清单 / JSON-LD / 技术检查）上下紧贴在一起，太挤；参考配置页分组间距留白。
+
+**实现**：`web/static/style.css` 新增
+
+```css
+.panel .card { margin-bottom: 18px; }
+.panel .card:last-child { margin-bottom: 0; }
+```
+
+间距值与配置页 `.config-group`（18px）一致；`:last-child` 清零避免面板底部多出空白；其余单卡片标签页不受影响。
+
+**验证**：本地起 `python app.py`，浏览器打开 ⑥ 标签页，`getComputedStyle` 实测三张卡片下边距为 `18px / 18px / 0px`，截图确认卡片间留白与配置页一致；临时服务与浏览器标签页已清理。
 
 ## 分支工作流
 
@@ -248,6 +671,56 @@ git checkout dev     # 切回开发线
 
 **代理（需翻墙时必填）**：Search Console API 在直连 Google 被阻断的网络里会超时（表现为 `WinError 10060`）。工具已改用 `requests` 发请求以支持代理，在「⚙ 配置」页 GSC 分组里的「代理」填 `http://127.0.0.1:7897`（clash-verge 混合端口）即可；留空则走系统代理或直连。若服务账号邮箱未被加为属性用户，接口会返回 403，此时「测试连接」会提示完整的邮箱地址。
 
+## 🔧 GSC 排查记录（代理 / 权限 / 验证）
+
+⑤ 收录检查报错时先对照这节，都是实际踩过的。
+
+### 报错对照表
+
+| 报错 | 真正的原因 | 处理 |
+|---|---|---|
+| `HTTPSConnectionPool ... Read timed out (read timeout=30)` / `[WinError 10060]` | 直连 Google 被网络阻断，而 `googleapiclient` 默认用的 `httplib2` **不读代理**（要 PySocks 才支持，通常没装） | 填「代理」字段；工具已改用 `requests` 发请求 |
+| HTTP 403 `PERMISSION_DENIED: You do not own this site` | 服务账号邮箱没被加为该属性的用户；或属性类型 / 结尾斜杠不匹配 | 到该属性「设置 → 用户和权限」把服务账号邮箱加为「用户」；属性类型必须与 `gsc_site_url` 一致 |
+| 「凭据有效，但账号下暂无已授权站点」 | 服务账号名下没有任何已授权属性（`GET /webmasters/v3/sites` 返回空列表） | 先在 GSC 添加属性并完成所有权验证，再加服务账号 |
+| HTTP 404（接口路径） | URL Inspection 的正确路径是 `v1/urlInspection/index:inspect`（**冒号**），写成 `webmasters/v3/urlInspection/index/inspect` 会 404 | 用工具即可，已修正 |
+| HTTP 404（提交 sitemap） | sitemaps 提交用 **PUT** 不是 POST | 用工具即可，已修正 |
+| HTTP 403（提交 sitemap） | 缺完整 `webmasters` scope（readonly 只能读） | 工具已用完整 scope；仍 403 则服务账号权限不足 |
+| `Expecting value: line 1 column 1` | GSC 提交 sitemap 成功时返回**空 body** | 工具已容忍空响应 |
+| HTTP 403（Indexing API） | 未启用 Indexing API，或服务账号不是 Owner/Full user | 见下「Indexing API 授权」 |
+| 代理端口连不上 / 超时 | clash 没开，或端口不是 7897 | 确认 `127.0.0.1:7897` 在监听 |
+
+### 网络诊断怎么做
+
+`httplib2` 与 `requests` 对代理的态度不同，这是排查的核心：
+
+1. **看系统代理有没有被识别**：`python -c "import urllib.request as u; print(u.getproxies())"`。返回空 `{}` 说明没设系统代理，此时只能靠配置里显式填 `proxy`。
+2. **测代理是否真的通**：用 `requests` 带 `proxies={"http":"http://127.0.0.1:7897","https":"http://127.0.0.1:7897"}` 请求 `https://searchconsole.googleapis.com/webmasters/v3/sites`，返回 200 即通。
+3. **排除 IPv6 嫌疑**：把 `socket.getaddrinfo` 改成只返回 IPv4 后 `httplib2` 照样超时——不是 IPv6 的锅，纯粹是代理没生效。
+
+### 属性验证：两种方式互斥
+
+| 方式 | 怎么做 | 适用 |
+|---|---|---|
+| HTML 标签 | 把 `<meta name="google-site-verification" content="...">` 插进首页 `<head>`（WordPress 可用 WPCode 插件的 Header 框） | URL 前缀属性 |
+| HTML 文件 | 把 Google 给的 `googleXXXXXXXX.html` 传到**站点根目录**（hPanel → 文件管理器 → `public_html`），浏览器能直接打开 `https://域名/googleXXXXXXXX.html` 即算就位 | URL 前缀属性 |
+| DNS TXT | 在域名 DNS 里加一条 TXT 记录 | 域名属性 |
+
+**别混用**：HTML 标签和 HTML 文件是两种并列的验证方式，二选一即可，不需要都做。Google 给的 `.html` 文件里那行 `google-site-verification: googleXXXX` **不是 meta 标签**，别粘进 WPCode 的 Header 框——那是文件法专用的。
+
+### 代理的生效优先级
+
+```
+config.json 的 proxy（显式，最优先）
+  → 系统代理（requests 的 trust_env 读注册表 / 环境变量）
+    → 直连
+```
+
+填了 `proxy` 就一定走它；留空则看系统代理；两者都没有就直连（需要翻墙的网络里会超时）。
+
+### 已知限制
+
+- **只有 GSC 走代理**。① SERP（SerpBase / Serper）和 ③ AI 生成目前仍是直连，在需要翻墙的网络里这两步同样可能失败。DeepSeek / 讯飞 / 云知声是国内接口一般不受影响，SerpBase / Serper 是境外接口受影响较大。后续若要支持，把 `core.proxy_from_config(cfg)` 传给对应的 `requests` 调用即可。
+
 ## 注意事项
 
 - 不要编造价格、MOQ、认证等事实（需人工核查）
@@ -284,6 +757,83 @@ git checkout dev     # 切回开发线
 | `No module named 'flask'` | 机器上有多个 Python，启动器用了没装依赖的那个 | 启动器已自动寻找带依赖的 Python；仍报错则手动 `%PYEXE% -m pip install -r requirements.txt` |
 | 窗口空白 / 一直转圈 | 端口被占，Flask 没起来 | 启动器已自动避让端口；仍失败就关掉占用 5000 端口的程序 |
 | `No module named 'webview'` | 缺依赖 | 启动器会自动安装 |
+| ⑦ 文件页点「下载」毫无反应（不弹框、不报错、不下文件） | pywebview 6.x 默认 `ALLOW_DOWNLOADS=False`，桌面内核（WebView2）会把下载请求直接取消 | 已在 `desktop.py` 中开启 `webview.settings['ALLOW_DOWNLOADS'] = True`；点下载会弹系统「另存为」对话框，默认定位到下载目录。浏览器版（start.bat）不受此限制，下载始终正常 |
 
 **关键提醒**：`.bat` 文件必须保持 CRLF 换行。VS Code 默认 LF，保存后脚本会直接失效。
+
+## ④ ⑤ 发布 / 收录 排障（实战积累）
+
+### WordPress 应用密码（④ 报 401）
+
+- **格式**：24 位纯字母数字，6 组 4 位（`XXXX XXXX XXXX XXXX XXXX XXXX`），**不含特殊字符**。
+  密码里出现 `@`、`#` 之类，说明一定不是 WP 生成的应用密码。
+- **生成位置**：wp-admin → 用户 → 个人资料 → 应用程序密码。
+  「名称」只是给自己看的标签；真正的密码由 WP 生成，**只显示一次**，关掉页面就看不到。
+- **最常见踩坑**：把密码填进了「新的应用程序密码名称」输入框，然后拿名称当密码用 → 必然 401。
+- **401 错误码怎么读**：
+
+  | 错误码 | 含义 |
+  |---|---|
+  | `incorrect_password` | 用户名对，但应用密码不对（填错 / 复制漏字） |
+  | `rest_not_logged_in` | 凭据整体无效，或该用户还没启用应用密码 |
+  | `invalid_username` | 登录名不存在（WP 登录名不区分大小写，但用户名要真实存在） |
+
+- 认证方式是 **HTTP Basic**：`Authorization: Basic base64(wp_user : wp_app_password)`。
+
+### Search Console 接口（⑤ 报 404 / 403）
+
+- **正确端点**：`https://searchconsole.googleapis.com/v1/urlInspection/index:inspect`（`v1/` + **冒号**）。
+  旧地址 `.../webmasters/v3/urlInspection/index/inspect` 已停用，调用返回 **404**。
+- **站点列表**：`https://searchconsole.googleapis.com/webmasters/v3/sites`。
+- **403 的两种原因**（工具会把 Google 原话一起显示出来）：
+  1. 服务账号没有该属性权限 → GSC「设置 → 用户和权限」加为「用户」（阅读权限即可）；
+  2. 检查的 URL 不属于该属性 → 十有八九是**文章 URL 填错了**（比如把接口地址填了进去），换成真实文章链接。
+- **代理**：`google-api-python-client` 默认的 `httplib2` 不读代理，工具已改用 `google-auth` 签 token + `requests` 发请求，代理才生效。
+
+### 收录状态怎么读
+
+工具会把 `coverageState` 转成中文标签回填到评分表「收录?」列（判定大小写不敏感）：
+
+| `coverageState` | 工具标签 | 含义 | 该怎么办 |
+|---|---|---|---|
+| `URL is unknown to Google` | 未知 | Google 还没爬过这个 URL | 等；或去 GSC 点「请求编入索引」 |
+| `Crawled - currently not indexed` | 已抓取未收录 | 爬过了，但还没决定收录 | 等 Google 重新评估；长期如此就查内容质量 / 重复度 / 内链 |
+| `Discovered - currently not indexed` | 已发现未抓取 | 发现了但还没爬 | 等；检查 robots.txt / 内链 |
+| `Submitted and indexed` | 已收录 | 已收录 | 无需处理 |
+| `Indexed, not submitted` | 已收录 | 已收录但不在 sitemap 里 | 正常 |
+| `Duplicate without user-selected canonical` | 重复未收录 | 有重复页面 | 检查 canonical |
+
+`verdict` 取 `PASS` / `NEUTRAL` / `FAIL`，配合 `coverageState` 一起看。
+
+### 加快 Google 收录
+
+- **最直接**：GSC「请求编入索引」。⑤ 的结果里有一个「在 Search Console 中打开」链接，点进去点按钮即可（有配额限制，别重复点）。
+- **IndexNow 别指望加速 Google**：IndexNow 由 Bing / Yandex 主导，Google 并未正式采用它做收录。
+  想覆盖 Bing 可以装（Rank Math / Yoast / AIOSEO / SEOPress 均内置），但对 Google 收录帮助有限。
+- **确保文章进了 sitemap**：WordPress 默认 `wp-sitemap-posts-post-1.xml`，发布后自动收录。工具也会自动探测并提交站点 sitemap 到 GSC。
+
+### Indexing API 授权（请求收录自动化）
+
+工具可调用 Indexing API 自动请求 Google 收录指定 URL（`POST /api/request-indexing`，CLI 见 `core.request_indexing`）。它比 GSC 读取权限更严：
+
+1. **GCP 控制台启用 Indexing API**：https://console.cloud.google.com/apis/library/indexing.googleapis.com
+2. **GSC 属性「设置 → 用户和权限」**：把服务账号加为 **Owner 或 Full user**（Readonly 不够，Indexing API 只接受完全权限）
+
+未授权时调用会返回 403，工具会给出这两步的可操作提示。Indexing API 有配额（每天 200 次提交），别对同一 URL 重复请求。
+
+### 改了代码却不生效
+
+- `debug=False` 的 Flask **不会热重载**，改完 `core.py` / `app.py` 必须重启应用（关掉窗口重开 `start.bat`）。
+- Windows 上**多个 app.py 能同时监听 5000 端口**（`SO_REUSEADDR`），请求随机分发，可能命中还装着旧代码的进程，
+  造成「明明改了却没生效」的假象。排查：`netstat -ano | findstr :5000`，只保留一个监听者。
+
+### 本机 git push 走代理
+
+直连 GitHub 不通（DNS 被污染 / 连接被重置）时临时走代理：
+
+```bash
+git -c http.proxy=http://127.0.0.1:7897 push origin dev
+```
+
+不建议直接改全局 `git config`，代理端口一变就失效。
 

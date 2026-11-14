@@ -60,7 +60,7 @@ def main():
         min_size=(960, 640),
     )
     # pywebview 默认 ALLOW_DOWNLOADS=False，WebView2 会直接取消下载请求，
-    # 导致 ⑥ 文件页点「下载」毫无反应；开启后点下载会弹出系统"另存为"对话框
+    # 导致 ⑦ 文件页点「下载」毫无反应；开启后点下载会弹出系统"另存为"对话框
     webview.settings['ALLOW_DOWNLOADS'] = True
     webview.start()
 
