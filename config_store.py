@@ -15,11 +15,14 @@ import re
 from datetime import datetime
 from pathlib import Path
 
-BASE_DIR = Path(__file__).resolve().parent
+import runtime_paths
+
+BASE_DIR = runtime_paths.data_dir()
+RESOURCE_DIR = runtime_paths.resource_dir()
 PROFILES_DIR = BASE_DIR / "data" / "profiles"
 ACTIVE_FILE = PROFILES_DIR / "active.txt"
 CONFIG_PATH = BASE_DIR / "config.json"
-CONFIG_EXAMPLE = BASE_DIR / "config.example.json"
+CONFIG_EXAMPLE = RESOURCE_DIR / "config.example.json"
 BACKUPS_DIR = BASE_DIR / "data" / "backups" / "profiles"
 
 DEFAULT_NAME = "default"

@@ -8,10 +8,13 @@ import threading
 import time
 from pathlib import Path
 
+import runtime_paths
 import webview
 
-BASE_DIR = Path(__file__).parent
-sys.path.insert(0, str(BASE_DIR))
+BASE_DIR = runtime_paths.data_dir()
+if not runtime_paths.is_frozen():
+    # 源码模式：把仓库根加进模块搜索路径；打包后 PyInstaller 引导器已处理
+    sys.path.insert(0, str(runtime_paths.resource_dir()))
 
 from app import app  # noqa: E402
 
