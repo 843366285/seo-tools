@@ -13,7 +13,9 @@ import threading
 import time
 from pathlib import Path
 
-BASE_DIR = Path(__file__).resolve().parent
+import runtime_paths
+
+BASE_DIR = runtime_paths.data_dir()
 REMOTE = os.environ.get("SEO_UPDATE_REMOTE", "origin")
 BRANCH = os.environ.get("SEO_UPDATE_BRANCH", "main")
 

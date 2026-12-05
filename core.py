@@ -12,6 +12,7 @@ from urllib.parse import urljoin, urlparse
 
 import pandas as pd
 import requests
+import runtime_paths
 from openpyxl import load_workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
@@ -30,8 +31,10 @@ DEFAULT_SERP_PROVIDER = "serpbase"
 
 # 标准说明书（唯一事实来源）：③ 生成时的写作原则与文章结构都从这里读。
 # 改这个文件即改工具行为；文件缺失时回落到下方 DEFAULT_* 常量。
-BASE_DIR = Path(__file__).resolve().parent
-SKILL_PATH = BASE_DIR / "templates" / "fitfeverwear-seo-content-SKILL.md"
+# BASE_DIR = 可写数据根（exe 旁 / 仓库根）；RESOURCE_DIR = 随包资源根（web、templates）。
+BASE_DIR = runtime_paths.data_dir()
+RESOURCE_DIR = runtime_paths.resource_dir()
+SKILL_PATH = RESOURCE_DIR / "templates" / "fitfeverwear-seo-content-SKILL.md"
 
 # 已发布 URL 登记表（④ 发布成功后自动追加，⑤ 与流水线读取）
 PUBLISHED_URLS_PATH = BASE_DIR / "data" / "published_urls.txt"

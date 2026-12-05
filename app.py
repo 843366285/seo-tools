@@ -15,9 +15,12 @@ from flask import Flask, jsonify, render_template, request, send_from_directory
 sys.path.insert(0, str(Path(__file__).parent))
 import config_store  # noqa: E402
 import core  # noqa: E402
+import runtime_paths  # noqa: E402
 import updater  # noqa: E402
 
-BASE_DIR = Path(__file__).parent
+# BASE_DIR = 可写数据根（exe 旁 / 仓库根）；RESOURCE_DIR = 随包资源根（web/、templates/）
+BASE_DIR = runtime_paths.data_dir()
+RESOURCE_DIR = runtime_paths.resource_dir()
 DATA_DIR = BASE_DIR / "data"
 CONFIG_PATH = config_store.CONFIG_PATH
 CONFIG_EXAMPLE = config_store.CONFIG_EXAMPLE
@@ -37,8 +40,8 @@ DATA_DIR.mkdir(exist_ok=True)
 
 app = Flask(
     __name__,
-    template_folder=str(BASE_DIR / "web" / "templates"),
-    static_folder=str(BASE_DIR / "web" / "static"),
+    template_folder=str(RESOURCE_DIR / "web" / "templates"),
+    static_folder=str(RESOURCE_DIR / "web" / "static"),
 )
 
 
