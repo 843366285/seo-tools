@@ -77,6 +77,8 @@ def main():
         help="采集渠道，逗号分隔：google,facebook,reddit,quora（默认 google,reddit,quora）",
     )
     parser.add_argument("--dry-run", action="store_true", help="只打印检索式，不调用 API")
+    parser.add_argument("--skip-done-seeds", action="store_true",
+                        help="该 seed 已在 data/serp_seed_log.json 登记完成时直接跳过（省额度）")
     parser.add_argument("--output", default="data/serp_raw.xlsx")
     parser.add_argument("--gl", default="us", help="Google 国家/地区代码")
     parser.add_argument("--hl", default="en", help="Google 语言代码")
@@ -95,6 +97,11 @@ def main():
         sys.exit("请用 --seed 或 --queries 指定检索词")
     if not queries:
         sys.exit("检索式为空")
+
+    if args.seed and args.skip_done_seeds and core.serp_seed_done(args.seed):
+        print(f"⏭ seed「{args.seed}」已采集过（data/serp_seed_log.json），跳过；"
+              f"要重采去掉 --skip-done-seeds 或删日志")
+        return
 
     cfg = load_config()
     serp = core.resolve_serp_config(cfg)
@@ -116,6 +123,8 @@ def main():
     out.parent.mkdir(parents=True, exist_ok=True)
     df.to_excel(out, index=False)
     print(f"已保存 {len(df)} 条 → {out}")
+    if args.seed:
+        core.mark_serp_seed_done(args.seed, len(queries), len(df), str(out))
     # 社交渠道经过 site: 校验，报告站外噪音量（不影响已保存数据）
     if "on_channel" in df.columns and len(df):
         org = df[df["type"] == "organic"]

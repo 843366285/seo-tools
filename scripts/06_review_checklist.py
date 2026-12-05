@@ -39,8 +39,8 @@ def main():
                         help="追加 AI 深度事实核查（需配置 AI API Key）")
     parser.add_argument("--json", action="store_true", help="以 JSON 输出（供程序消费）")
     parser.add_argument("--channel", default=core.DEFAULT_CHANNEL,
-                        choices=list(core.CHANNEL_SPECS.keys()),
-                        help="按发布渠道选择检查项集（默认 google 博客）")
+                        choices=list(core.CHANNEL_SPECS.keys()) + [core.PRODUCT_CHANNEL],
+                        help="按发布渠道选择检查项集（默认 google 博客；product = C 端详情页）")
     args = parser.parse_args()
 
     md = Path(args.file).read_text(encoding="utf-8")

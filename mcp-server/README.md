@@ -10,6 +10,14 @@
 | `serper_dorks(seed, mode, competitor)` | 把种子词展开成 Google 检索式，返回通道名 + 条数 | 否 |
 | `serper_search(query, gl, hl, num, provider)` | 查一次 SERP，返回自然结果 + People Also Ask | 1 次调用 |
 | `serper_collect(seed/mode/competitor 或 queries, output, provider)` | 批量采集，返回全部结果，可选写 Excel | 每条检索式 1 次 |
+| `gsc_page_funnel(days)` | GSC 页面级漏斗（曝光/点击/CTR/排名 + Top 查询），存 xlsx | 否 |
+| `gsc_check_index(url)` | 单 URL 收录状态查询（URL Inspection） | 否 |
+| `site_baseline(limit)` | 对 `published_urls.txt` 批量技术体检快照（不含 PSI） | 否 |
+| `topics_score(seed/input_file)` | 本地选题评分：SERP 原始表 → 带公式评分表 | 否 |
+| `wp_publish_draft(title, content_md, status="draft")` | 发 WordPress（默认草稿；⚠ AI 内容需人工核查再公开） | 否 |
+
+后五个工具（2026-12-05 新增）把 GSC / 基线 / 评分 / 发布接进了 MCP；只读类均可直接调用，
+`wp_publish_draft` 默认建草稿，传 `status:"publish"` 会直接公开，调用方应先让人工核查内容。
 
 `mode` 三档：`plain`（1 条）/ `standard`（5 条）/ `deep`（9 条，需竞品域名）。
 **跑 `serper_collect` 前先调 `serper_dorks` 看 cost**，一条检索式 = 一次 Serper 调用。

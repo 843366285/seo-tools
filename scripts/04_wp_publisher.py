@@ -45,7 +45,26 @@ def publish(title, content_html, cfg, status="draft", category_id=None,
         timeout=30,
     )
     resp.raise_for_status()
-    return resp.json()
+    result = resp.json()
+    # 发布成功后登记到已发布清单，供 ⑤ 收录检查 / 流水线基线使用
+    # （与 core.publish_article、Web ⑤ 面板口径一致；之前 CLI 路径漏了这步）
+    try:
+        import core
+        # 与 core.publish_article / Web 面板口径一致：仅正式发布才登记，
+        # 草稿对外不可抓取，登记只会让收录检查长期误报。
+        if (status or "").lower() == "publish":
+            if core.register_published_url(result.get("link")):
+                print(f"已登记 published_urls.txt：{result.get('link')}")
+            written, scored = core.write_url_to_scored(
+                result.get("link"), title=locals().get("title")
+            )
+            if written:
+                print(f"已回写评分表「已发布URL」列：{scored}")
+        else:
+            print("草稿未登记（转 publish 后自动补登）")
+    except Exception as e:
+        print(f"⚠ 登记/回写失败（不影响发布）：{e}")
+    return result
 
 
 def main():
@@ -55,6 +74,9 @@ def main():
     parser.add_argument("--status", default="draft", choices=["draft", "publish"])
     parser.add_argument("--category-id", type=int, default=None)
     parser.add_argument("--url", default=None, help="文章前台 URL（用于生成 JSON-LD）")
+    parser.add_argument("--schema", default=None, choices=["faq", "all", "none"],
+                        help="注入的 JSON-LD 类型：faq=仅 FAQPage（默认，Rank Math 已输出 Article/Breadcrumb，避免重复）；"
+                             "all=Article+FAQ+Breadcrumb（旧行为）；none=不注入")
     args = parser.parse_args()
 
     cfg = load_config()
@@ -65,14 +87,21 @@ def main():
     title = args.title or md.split("\n")[0].lstrip("# ").strip()
     content_html = md_to_html(md, strip_h1=True)
 
-    # 有 URL 时自动生成 Article/FAQ/Breadcrumb 结构化数据
+    # 有 URL 时自动生成结构化数据。
+    # 默认仅注入 FAQPage：站点装了 Rank Math，已输出 Article(BlogPosting)/BreadcrumbList/
+    # Organization/WebSite，再注入 Article/Breadcrumb 会导致 RRT 报「Articles: 2 valid items」。
     jsonld_scripts = None
     if args.url:
         from core import build_jsonld
-        built = build_jsonld(title, md, args.url, site_url=cfg.get("wp_url"))
+        mode = args.schema or "faq"
+        schema_types = {"faq": ["FAQPage"], "all": None, "none": []}[mode]
+        built = build_jsonld(title, md, args.url, site_url=cfg.get("wp_url"),
+                             author_url=cfg.get("wp_author_url") or None,
+                             publisher_logo=cfg.get("wp_publisher_logo") or None,
+                             schema_types=schema_types)
         jsonld_scripts = built.get("scripts")
         if jsonld_scripts:
-            print(f"已附加 {len(jsonld_scripts)} 个 JSON-LD 脚本")
+            print(f"已附加 {len(jsonld_scripts)} 个 JSON-LD 脚本（模式 {mode}）")
 
     result = publish(title, content_html, cfg, status=args.status,
                      category_id=args.category_id, jsonld_scripts=jsonld_scripts)

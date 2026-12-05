@@ -115,9 +115,16 @@ python scripts/06_review_checklist.py --file data/article.md \
   --keyword "swimwear manufacturer" --paa "Is swimwear manufacturing profitable?"
 python scripts/06_review_checklist.py --file data/article.md --ai
 python scripts/06_review_checklist.py --file data/fb_post.md --channel facebook
+python scripts/06_review_checklist.py --file data/pdp.md --channel product --keyword "yoga leggings"
 
-# ⑦ 网站技术检查（PSI/CWV/Schema/死链；属于工具 ⑥ 面板；PSI 需先配 psi_api_key）
+# ⑦ 网站技术检查（PSI/CWV/Schema/死链/P0 探针；属于工具 ⑥ 面板；PSI 需先配 psi_api_key）
 python scripts/07_tech_check.py --url "https://fitfeverwear.com/"
+# 站点体检：批量 + 列出所有 sitemap（默认不跑 PSI；--with-psi 才跑，需能访问 googleapis）
+python scripts/07_tech_check.py --urls-file data/pages.txt --sitemaps
+
+# ⑩ WooCommerce 产品审计（P0-5/7/8；需先填 wc_consumer_key / wc_consumer_secret）
+python scripts/10_wc_product_audit.py
+python scripts/10_wc_product_audit.py --status publish --brand fitfever,fitfeverwear
 ```
 
 ### 方式三：MCP（让 Claude Code / Codex 直接查 SERP）
@@ -188,6 +195,7 @@ fitfeverwear-seo-tool/
 ├── requirements.txt               # Python 依赖
 ├── .venv/                         # 项目虚拟环境（MCP 服务固定用它，不入库）
 ├── config.example.json            # 配置模板（复制为 config.json 填密钥）
+├── config_store.py                # 客户档案库：多客户配置读写 / 激活切换 / 导入导出
 ├── app.py                         # Flask 后端 + Web UI（桌面应用）
 ├── desktop.py                     # pywebview 桌面启动器
 ├── core.py                        # 核心逻辑（共用）
@@ -203,7 +211,11 @@ fitfeverwear-seo-tool/
 │   ├── 04_wp_publisher.py        # 发布（复用 core.md_to_html，支持 --url 自动附 JSON-LD）
 │   ├── 05_gsc_checker.py
 │   ├── 06_review_checklist.py     # P1-② 发布前核查清单（可选 --ai 事实核查）
-│   ├── 07_tech_check.py           # P1-④ 技术检查（PSI/CWV/Schema/死链）
+│   ├── 07_tech_check.py           # P1-④ 技术检查（PSI/CWV/Schema/死链/P0 探针，支持批量）
+│   ├── 08_utm_tracker.py          # 站外投放 UTM 链接生成 + 台账登记
+│   ├── 09_fb_publish.py           # FB 发帖（默认干跑，--publish 才发）
+│   ├── 10_wc_product_audit.py     # WooCommerce 产品审计（P0-5/7/8，需 WC REST key）
+│   ├── google_oauth_setup.py      # Google 账户 OAuth 授权（个人账号通道，一次性）
 │   └── run_pipeline.py            # 自动化流水线（①②⑤ 定时任务）
 ├── mcp-server/                    # MCP 服务：把 ① 采集能力暴露给 Claude Code / Codex
 │   ├── server.py                  #   serper_dorks / serper_search / serper_collect
@@ -213,12 +225,28 @@ fitfeverwear-seo-tool/
 │   ├── fitfeverwear-seo-content-SKILL.md       # 标准说明书（唯一事实来源，含场景矩阵）
 │   └── fitfeverwear-product-page-template.md   # P1-⑤ 产品详情页模板（Gymshark 结构，B2B 适配）
 └── data/                          # 输出目录（自动生成）
+    ├── profiles/                  # 客户档案库：<name>.json + active.txt（当前客户）+ _trash/
+    ├── backups/profiles/          # 自动备份：<name>-时间戳.json（每次保存/重命名前留旧内容，每档最多 20 份）
     ├── pipeline_seeds.json        # 自动化种子词配置
     ├── published_urls.txt         # 已发布 URL 列表（GSC 检查用）
     └── pipeline/YYYY-MM-DD/       # 每次流水线运行输出
 ```
 
 ## 配置密钥
+
+一台机器可管理多个客户，配置以「客户档案」为单位隔离。配置页顶部就是档案栏：下拉切换当前客户，「＋新建向导」引导填写，其余客户互不影响。
+
+### 客户档案与一键生成（推荐）
+
+- **新建向导**：填站点 URL（档案名默认取域名）→ 勾选本次要配的模块（①SERP / ③AI / ④WP / ⑤GSC / ⑥PSI / ⑦WC / ⑧FB）→ 只显示所需字段 → 可先「测试已填项」（不写盘、不消耗额度）→ 「生成配置」一键建好并可选直接启用；也可选「复制已有客户」预填同站点结构。
+- **存放**：`data/profiles/<name>.json`，当前激活档案记录在 `active.txt`；根 `config.json` 始终镜像当前激活档案，所以 CLI 脚本（`scripts/*`）与 MCP 服务无需任何改动，切档案即换客户。
+- **删除保护**：删除是软删除（进 `_trash/`，可恢复），且至少保留一个档案；删掉当前激活档案会自动切到另一个并同步 `config.json`。
+- **交付客户**：「导出」得到该客户完整 JSON；客户单独安装一套工具后，用「导入」上传即可（或在向导里选「复制已有客户」）。导入文件含明文密钥，等同交付物，勿错发。
+- **自动备份 / 恢复**：每次保存配置、重命名档案都会自动把旧内容存一份快照到 `data/backups/profiles/`（每个客户最多留最近 20 份）；配置页「备份历史」可查看列表、立即备份、下载，以及「恢复此版」（覆盖当前档案并启用，恢复前会再自动备份一次现状）。删除另有 `_trash/` 回收站兜底。
+- **仓库外副本**：配置页「备份包」一键打出 zip（全部档案 + 备份快照 + README），下载后自存到网盘 / 移动硬盘；需要定时自动拷贝时用 `python scripts/backup_sync.py [--dir 目标目录]`（默认 `%USERPROFILE%\fitfeverwear-seo-backups`，可用环境变量 `FFW_BACKUP_DIR` 覆盖），它会在档案变化时写带时间戳的快照并保留 60 天。压缩包与同步目录都含明文密钥，只能放可信位置。
+- **首次迁移**：老版本已有的 `config.json` 会在首次启动时自动迁为第一个档案，原有流程无感。
+
+### 手动配置（单客户场景）
 
 复制 `config.example.json` 为 `config.json`，填入：
 
@@ -232,8 +260,36 @@ fitfeverwear-seo-tool/
 | `spark_x26_api_key` | 讯飞星辰 MaaS 平台（https://maas.xfyun.cn/modelSquare） | 限时免费 / 限量免费额度 |
 | `wp_user` / `wp_app_password` | WordPress 后台 → 用户 → 个人资料 → 应用密码 | 免费 |
 | `gsc_credentials_path` | Google Cloud Console 创建服务账号 | 免费 |
-| `psi_api_key` | Google Cloud Console 建 API Key 并启用 PageSpeed Insights API | 免费（有配额） |
+| `google_account_email` | 登记的 Google 账户邮箱（GSC / GA4 后台属主账户） | 仅作标识；GSC 调用的实际身份由下面的 OAuth token 决定 |
+| `google_oauth_client_path` | Google Cloud Console → 凭据 → 「OAuth 客户端 ID」（桌面应用）下载的 JSON 路径 | 免费；仅首次授权时需要 |
+| `google_oauth_token_path` | OAuth token 存放路径（授权后自动生成） | 存在则 GSC 走该账户，否则回落服务账号 |
+| `ga4_property_id` | Google Analytics 后台 → 管理 → 媒体资源设置里的 GA4 属性 ID（纯数字） | 免费；fitfeverwear 站为 `566401314`（供后续分析工具拉数） |
+| `psi_api_key` | Google Cloud Console 建 API Key 并启用 PageSpeed Insights API | 免费（有配额）；Key 失效时自动用服务账号回落 |
+| `gcp_sa_credentials` | GCP 服务账号 JSON 密钥路径（相对项目根，如 `data/gcp-sa-xxx.json`） | PSI 的 OAuth 回落通道；未装 google-auth 时该通道不可用 |
 | `proxy` | ——（可选，配置页可填） | 访问 Google 需代理时填，如 `http://127.0.0.1:7897`；留空走系统代理或直连 |
+
+### Google 账户与认证通道
+
+Google API **不接受「邮箱 + 密码」直接认证**，工具链用两条通道：
+
+| 通道 | 凭据 | 说明 |
+|---|---|---|
+| 服务账号（默认） | `gsc_credentials.json` | 无需人工，已跑通；需在 GSC 属性「设置 → 用户和权限」里把服务账号邮箱加为「用户」 |
+| OAuth 个人账号（可选） | `data/google-oauth-token.json` | 站点收录 / 搜索分析 / 未来的 GA4 统一用登记账户；token 本地存储、gitignore、过期自动刷新 |
+
+**当前状态（2026-12-03）：OAuth 通道已启用并实测通过** —— 客户端 “FitFeverwear SEO Tool”（Desktop app）+ token 均已就位，GSC / Indexing / GA4 Data 三条通道都以登记账户身份跑通（明细见经验 §108）。下面步骤仅在 token 丢失 / 过期 / 换账户时重跑：
+
+```bash
+# 1. 用登记账户登录 Google Cloud Console，创建「OAuth 客户端 ID」（类型：桌面应用），
+#    下载 JSON 存为 data/google-oauth-client.json；
+#    并确认已启用 Search Console API / Indexing API / Google Analytics Data API
+# 2. 浏览器授权（会弹出 Google 登录页）：
+.venv/Scripts/python.exe scripts/google_oauth_setup.py
+# 3. 验证：
+.venv/Scripts/python.exe scripts/05_gsc_checker.py --url https://www.fitfeverwear.com/
+```
+
+未授权、token 缺失或 scopes 不全时**自动回落服务账号**，功能不受影响；查看状态用 `--check`，换账户删掉 token 文件重跑即可。注意：OAuth 账户只拥有 `https://www.fitfeverwear.com/`（URL 前缀属性），`gsc_site_url` 已按此设置；服务账号（`517480735760-compute@developer.gserviceaccount.com`）本身已是该属性的 Owner，回落通道实测可用（`webmasters/v3/sites/{属性}/sitemaps` 200）。
 
 ### AI 模型服务商（③ 文章生成）
 
@@ -368,6 +424,26 @@ F3/F4 卡在三项外部输入上（FB 凭据、站点统计、询盘口径）�
 
 ## 更新记录
 
+### 2026-12-03 · 修复「待接入项」自动弹窗顶掉向导等正在填写的弹窗
+
+**问题**：页面加载后 `loadSetupStatus` 若发现有未就绪外部输入，会自动弹「待接入项」；异步返回较晚时会把用户已打开的配置向导 / 备份历史等弹窗内容直接替换。**修复**：自动弹出前检查 `#modal-mask` 是否已打开，已有弹窗则跳过本轮（刷新后再提示）。**回归**：完整重跑「向导填站点→生成并启用→编辑保存触发自动备份→从备份恢复→删除测试档案」。另澄清：此前一次「未激活创建改了 config.json」的告警是旧 Flask 进程未退出 + 残留激活状态造成的假阳性，清理端口占用并校准状态后代码行为正确，非代码缺陷。
+
+### 2026-12-03 · 配置备份加「仓库外」层：备份包 + 定时同步脚本
+
+**需求**：仓库内自动备份之外，再要一层独立副本。**实现**：① 新增 `GET /api/profiles/export-bundle`——把全部档案、active.txt、自动备份快照打成 zip（附 README 说明恢复方式）；配置页加「备份包」按钮，确认后直接下载。② 新增 `scripts/backup_sync.py`——镜像 `data/profiles` 与 `data/backups` 到指定目录（`--dir` / `FFW_BACKUP_DIR` / 默认 `%USERPROFILE%\fitfeverwear-seo-backups`），档案内容变化时写带时间戳的 snapshots，默认保留 60 天，支持 `--dry-run`；可接 Windows 任务计划或妙手 automation 定时执行。**验证**：zip 内容清单与文件名正确；同步脚本 dry-run / 首次 / 重复运行（跳过无变化）、快照生成与清理逻辑实测通过；界面按钮点通。压缩包含明文密钥，已在文档标注仅可存放可信位置。
+
+### 2026-12-03 · 配置自动备份与一键恢复
+
+**需求**：密钥丢失事故暴露「改坏了找不回」，要求给配置加自动备份。**实现**：`config_store.py` 新增 `backup_profile / prune_backups / list_backups / restore_backup`（`data/backups/profiles/<name>-<时间戳>.json`，每档最多 20 份）；`save_profile` 覆盖前、`rename_profile` 改名前自动留旧内容快照；新增 `/api/profiles/backups`（列表）、`/backups/download`（下载）、`/backup`（立即备份）、`/restore`（恢复，目标已存在先自动备份）；配置页新增「备份历史」按钮（列表 / 立即备份 / 恢复此版 / 下载）。**验证**：脚本层测试（自动备份内容为覆盖前旧值、25 次备份裁剪到 20、恢复后镜像一致、非法/穿越文件名被拒）；接口 curl 全过；浏览器实际点通「立即备份」「恢复此版」。另发现多会话并发写同一档案会导致覆盖，已在 AGENTS §3.9 记入并发写风险（备份机制可兼作找回手段）。
+
+### 2026-12-03 · 客户档案 + 配置向导（P1+P2）：多客户一键生成配置
+
+**需求**：配置原来只能人工逐字段填，开发很多客户太慢；且两种形态并存——同一台机器管多个客户，以及交付给客户单独装一套。要求「客户输入必要信息即可一键生成相应配置」。
+
+**实现**：新增 `config_store.py`（档案 CRUD、激活指针、导入导出、旧配置迁移、软删除回收站）；`app.py` 读写全部委托档案库，新增 `/api/profiles` 系列接口（列表 / 详情 / 导出 / 导入 / create·duplicate·rename·delete·activate）；配置页新增档案栏与分步向导（模块按需显隐、生成前连通性测试、从本机 models.json 带出 AI Key、复制已有客户预填）。核心机制：**只有激活档案才镜像到根 `config.json`**，因此创建未启用档案、CLI/MCP 读取互不干扰，切换激活即整体换客户。
+
+**验证**：后端接口逐个 curl 通过（创建/复制/重命名/删除/激活/导出/导入/非法名校验 400）；镜像行为端到端复测（未激活创建不改 `config.json`、切换激活同步、删除激活档案自动回落并恢复镜像）；前端经浏览器实际打开确认档案栏、向导字段与 AI 服务商顺序正确；`py_compile` 与 `node --check` 均通过。
+
 ### 2026-11-14 · 右上角「待接入项」按钮（把 F3/F4 的外部输入摆到界面上）
 
 **需求**：F3/F4 的阻塞项（FB 凭据、GA4、询盘口径）此前只存在于对话和 TODO.md 里，用工具的人打开界面看不到任何提示，容易以为「渠道投放」已经全通了。要求是在界面上直接看到具体卡在哪，且颜色要醒目。
@@ -472,20 +548,21 @@ F3/F4 卡在三项外部输入上（FB 凭据、站点统计、询盘口径）�
 **实现**：
 
 - **md_to_html 增强**（`core.md_to_html`）：从正则替换重写为块级解析，支持 H1–H6、粗斜体、链接、图片、有序/无序列表（含嵌套）、引用块、GFM 表格、围栏代码块、行内代码、分隔线；`strip_h1=True` 去掉首个 H1（WordPress 标题已提供 H1）。`04_wp_publisher.py` 改为复用 core 版本，删掉重复的极简实现。
-- **自动核查清单**（`core.build_checklist` / `core.ai_checklist`，CLI `scripts/06_review_checklist.py`）：规则版逐项核查 SKILL.md Step 4（标题关键词、字数 1200–1800、开场真实评论、第 2–4 节无产品名、第 5 节引出产品、无编造价格/MOQ/认证/交期、FAQ ≥3 且来自 PAA、内部链接占位符、结尾 CTA、关键词密度 ≤3%、场景命中）；`--ai` 追加 AI 深度事实核查。
+- **自动核查清单**（`core.build_checklist` / `core.ai_checklist`，CLI `scripts/06_review_checklist.py`）：规则版逐项核查 SKILL.md Step 4（标题关键词、字数 1200–1800、开场真实评论、第 2–4 节无产品名、第 5 节引出产品、无编造价格/MOQ/认证/交期、FAQ ≥3 且来自 PAA、内部链接占位符、结尾 CTA、关键词密度 ≤3%、场景命中）；`--channel facebook/reddit/quora` 切到各平台文体；`--channel product` 切到 C 端详情页检查项（无 B2B 话术残留 / 无占位符 / 尺码 / 面料 / 退换 / FAQ / 购买向 CTA，且 PDP 下不再把价格当风险）；`--ai` 追加 AI 深度事实核查。
 - **结构化数据**（`core.build_jsonld`）：自动生成 Article / FAQPage / BreadcrumbList，发布时拼在正文开头提交给 WordPress；FAQ 从 `## FAQ` 小节提取。
-- **技术检查**（`core.tech_check`，CLI `scripts/07_tech_check.py`）：PSI 四分类分数 + CWV 五项（LCP/CLS/INP/FCP/TTFB）+ 页面 JSON-LD 提取 + 内链 404。无 `psi_api_key` 时跳过 PSI，其余照做。
+- **技术检查**（`core.tech_check` / `core.scan_html_issues` / `core.scan_product_schema`，CLI `scripts/07_tech_check.py`）：PSI 四分类分数 + CWV 五项（LCP/CLS/INP/FCP/TTFB）+ 页面 JSON-LD 提取 + Product schema 核查（致命：三选一/brand/sku·gtin/offer 级四件套；改善项：缺 review/aggregateRating，即 GSC 非致命缺失；归档页 ItemList 嵌套 Product 回归检测）+ 内链 404（含 3xx 跳转标注）+ 站点级 P0 探针（占位图 / 懒加载属性 / 混合内容）。PSI 优先用 `psi_api_key`，Key 失败（如项目未启用 API）时自动用 `gcp_sa_credentials` 服务账号 OAuth 回落；两者皆空才跳过。`--strategy mobile|desktop`、`--urls-file` 批量体检（默认不跑 PSI）、`--sitemaps` 列出全部可用 sitemap、代理不可用时自动回落直连；有 P0 问题退出码 1。
+- **WooCommerce 产品审计**（`core.wc_list_products` / `wc_audit_products`，CLI `scripts/10_wc_product_audit.py`）：用 WC REST API v3 分页拉全部产品，逐个体检——fail：slug 含中文、描述含 Lorem ipsum / `[link to` / `[confirm:` 占位、主图是加载占位图；warn：slug 疑似随机串、描述过短、无主图、主图缺 alt、颜色/尺码属性未拆分（如 `Green`、`LMSXL`）、品牌属性非 fitfever、重复 slug。前置：`config.json` 填 `wc_consumer_key` / `wc_consumer_secret`（与 wp 应用密码是两套，在 WooCommerce → 设置 → 高级 → REST API 创建）。
 - **详情页模板**（`templates/fitfeverwear-product-page-template.md`）：参考 Gymshark PDP 结构（首屏 / 产品故事 / 面料工艺 / 版型尺码 / 质量认证 / 定制打样 / 合作流程 / FAQ / CTA），按 B2B 询盘目标改造。
 - **Web API**（`app.py`）：新增 `/api/checklist`、`/api/jsonld`、`/api/tech-check`；`/api/publish` 支持 `url` 自动生成 JSON-LD 并返回 `jsonld` 标志。
 - **Web UI**：新增 ⑥「质量与技术检查」面板（核查清单 / JSON-LD 预览复制 / 技术检查）。
-- **配置**：`config.example.json` 与配置白名单新增 `psi_api_key`（Google API Key，需启用 PageSpeed Insights API）。
+- **配置**：`config.example.json` 与配置白名单新增 `psi_api_key`（Google API Key，需启用 PageSpeed Insights API）、`gcp_sa_credentials`（GCP 服务账号 JSON 路径，PSI OAuth 回落通道）、`wc_consumer_key` / `wc_consumer_secret`（WooCommerce REST API，用于产品审计）。
 
 **验证**：
 
 - md_to_html：14 项断言全过（嵌套列表闭合已修复）✅
 - 核查清单：CLI + API 双路跑通，12 通过 / 1 警告 / 0 不通过 ✅
 - JSON-LD：生成 3 个对象（Article/FAQPage/BreadcrumbList），FAQ 3 条正确提取 ✅
-- 技术检查：真实站点 `fitfeverwear.com` 跑通 Schema + 死链（PSI 待配 Key）✅
+- 技术检查：真实站点 `fitfeverwear.com` 跑通 Schema + 死链 + PSI 四分类/CWV（SA OAuth 回落）✅
 - 发布链路：`/api/publish` 带 `url` 时自动调用 `build_jsonld` 并附加 ✅
 - 前端：`node --check` 语法通过，⑥ 面板控件渲染正常 ✅
 

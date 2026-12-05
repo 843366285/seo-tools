@@ -385,6 +385,578 @@ $("btn-test-psi").addEventListener("click", () => {
   });
 });
 
+// ---------- 客户档案 ----------
+// 每个客户一份独立配置（data/profiles/*.json），切换后下方表单与所有功能都用所选档案。
+let PROFILES = [];
+let MODELS_KEYS = {};
+
+function profileMsg(text, ok) {
+  const el = $("profile-msg");
+  el.textContent = text || "";
+  el.className = text ? (ok ? "msg-ok" : "msg-err") : "";
+}
+
+async function loadProfiles() {
+  try {
+    const d = await api("/api/profiles");
+    PROFILES = d.profiles || [];
+    MODELS_KEYS = d.models_keys || {};
+    const active = d.active || "";
+    $("profile-select").innerHTML = PROFILES.map((p) =>
+      `<option value="${escapeHtml(p.name)}"${p.name === active ? " selected" : ""}>${escapeHtml(p.name)}${p.broken ? "（损坏）" : ""}</option>`
+    ).join("");
+    $("profile-list").innerHTML = PROFILES.map((p) =>
+      `<span class="profile-chip${p.active ? " on" : ""}${p.broken ? " broken" : ""}" title="${escapeHtml(p.wp_url || "")}">${escapeHtml(p.name)}<em>${escapeHtml((p.modules || []).join(" ") || "未配置")}</em></span>`
+    ).join("");
+    profileMsg("");
+  } catch (e) {
+    profileMsg("档案列表获取失败：" + e.message, false);
+  }
+}
+
+// 档案变动后：刷新列表 + 重新拉取当前档案填充主表单
+async function refreshProfileContext() {
+  await loadProfiles();
+  await loadConfig();
+  checkConfig();
+}
+
+$("profile-select").addEventListener("change", async () => {
+  const name = $("profile-select").value;
+  if (!name) return;
+  try {
+    await post("/api/profiles", { action: "activate", name });
+    await refreshProfileContext();
+    profileMsg("已切换到 " + name, true);
+  } catch (e) {
+    profileMsg(e.message, false);
+  }
+});
+
+// 通用「输入名称」弹窗（webview 里没有原生 prompt，用模态框代替）
+function askInput(title, placeholder, value, onOk) {
+  showModal(title, `<label>${escapeHtml(title)}<input id="ask-input" value="${escapeHtml(value || "")}" placeholder="${escapeHtml(placeholder)}"></label>`, true, {
+    onOk: () => {
+      const v = $("ask-input").value.trim();
+      closeModal();
+      if (v) onOk(v);
+    },
+  });
+}
+
+$("btn-dup-profile").addEventListener("click", () => {
+  const cur = $("profile-select").value;
+  if (!cur) return;
+  askInput("复制客户档案", "新档案名，留空自动命名", "", async (n) => {
+    try {
+      const r = await post("/api/profiles", { action: "duplicate", source: cur, name: n, activate: true });
+      await refreshProfileContext();
+      profileMsg("已复制为 " + r.name + " 并启用", true);
+    } catch (e) { profileMsg(e.message, false); }
+  });
+});
+
+$("btn-rename-profile").addEventListener("click", () => {
+  const cur = $("profile-select").value;
+  if (!cur) return;
+  askInput("重命名档案", "新名称（字母/数字/./-）", cur, async (n) => {
+    try {
+      const r = await post("/api/profiles", { action: "rename", name: cur, new_name: n });
+      await refreshProfileContext();
+      profileMsg("已重命名为 " + r.name, true);
+    } catch (e) { profileMsg(e.message, false); }
+  });
+});
+
+$("btn-del-profile").addEventListener("click", () => {
+  const cur = $("profile-select").value;
+  if (!cur) return;
+  showModal(
+    "删除客户档案",
+    `<p>确定删除档案 <b>${escapeHtml(cur)}</b>？该客户的全部密钥将一并删除，不可恢复。</p>`,
+    false,
+    {
+      okLabel: "删除", cancelLabel: "取消",
+      onOk: async () => {
+        closeModal();
+        try {
+          await post("/api/profiles", { action: "delete", name: cur });
+          await refreshProfileContext();
+          profileMsg("已删除 " + cur, true);
+        } catch (e) { profileMsg(e.message, false); }
+      },
+    }
+  );
+});
+
+$("btn-export-profile").addEventListener("click", () => {
+  const cur = $("profile-select").value;
+  if (!cur) return;
+  const a = document.createElement("a");
+  a.href = "/api/profiles/export?name=" + encodeURIComponent(cur);
+  a.download = cur + ".json";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+});
+
+// ---------- 自动备份 / 恢复 ----------
+// 每次保存配置、重命名档案都会自动留快照（data/backups/profiles/，每档最多 20 份）。
+async function openBackups() {
+  const cur = $("profile-select").value;
+  if (!cur) return;
+  let d;
+  try {
+    d = await api("/api/profiles/backups?name=" + encodeURIComponent(cur));
+  } catch (e) {
+    profileMsg("备份列表获取失败：" + e.message, false);
+    return;
+  }
+  const list = d.backups || [];
+  const rows = list.length
+    ? list.map((b) => `
+      <div class="bk-row">
+        <span class="bk-time">${escapeHtml(b.created_at)}</span>
+        <span class="bk-size">${(b.size / 1024).toFixed(1)} KB</span>
+        ${b.active ? '<span class="bk-cur">当前</span>' : ""}
+        <button type="button" class="bk-restore" data-file="${escapeHtml(b.file)}">恢复此版</button>
+        <a class="bk-dl" href="/api/profiles/backups/download?file=${encodeURIComponent(b.file)}" download>下载</a>
+      </div>`).join("")
+    : '<p class="hint">暂无备份；保存配置或重命名后会自动生成。</p>';
+  showModal(
+    "备份历史 · " + cur,
+    `<p class="hint">每次保存配置、重命名档案都会自动留一份快照（每个客户最多保留最近 20 份）。<br>「恢复此版」会用该快照覆盖当前档案并立即启用；恢复前会把现内容再自动备份一次。</p>
+     ${rows}
+     <p style="margin-top:8px"><button type="button" id="bk-now">立即备份当前配置</button></p>`,
+    false,
+    { cancelLabel: "关闭" }
+  );
+  $("modal-body").classList.add("scroll");
+  $("bk-now").addEventListener("click", async () => {
+    try {
+      const r = await post("/api/profiles/backup", { name: cur });
+      closeModal();
+      profileMsg("已备份：" + r.file, true);
+      openBackups();
+    } catch (e) {
+      closeModal();
+      profileMsg(e.message, false);
+    }
+  });
+}
+
+$("btn-backups-profile").addEventListener("click", openBackups);
+
+// 一键导出「全部档案 + 自动备份」压缩包（仓库外保存用；含明文密钥）
+$("btn-bundle-profile").addEventListener("click", () => {
+  showModal(
+    "导出配置备份包",
+    `<p>将把 <b>全部客户档案</b> 与 <b>自动备份快照</b> 打包为一个 zip（含明文密钥），可保存到网盘 / 移动硬盘等仓库外位置。<br>确定导出？</p>`,
+    false,
+    {
+      okLabel: "导出 zip",
+      cancelLabel: "取消",
+      onOk: () => {
+        closeModal();
+        const a = document.createElement("a");
+        a.href = "/api/profiles/export-bundle";
+        a.download = "ffw-config-backup.zip";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        profileMsg("已导出备份压缩包，请保存到仓库外的存储介质", true);
+      },
+    }
+  );
+});
+
+// 备份列表里的「恢复此版」（事件委托，因为弹窗内容每次重渲染）
+document.addEventListener("click", (e) => {
+  const btn = e.target.closest && e.target.closest(".bk-restore");
+  if (!btn) return;
+  const file = btn.getAttribute("data-file");
+  const cur = $("profile-select").value;
+  showModal(
+    "恢复备份",
+    `<p>将用快照 <b>${escapeHtml(file)}</b> 覆盖档案 <b>${escapeHtml(cur)}</b> 并立即启用；当前内容会先自动备份一份。确定？</p>`,
+    false,
+    {
+      okLabel: "恢复",
+      cancelLabel: "取消",
+      onOk: async () => {
+        closeModal();
+        try {
+          await post("/api/profiles/restore", { file, name: cur, activate: true });
+          await refreshProfileContext();
+          profileMsg("已恢复到 " + file, true);
+        } catch (err) {
+          profileMsg(err.message, false);
+        }
+      },
+    }
+  );
+});
+
+$("btn-import-profile").addEventListener("click", () => $("import-file").click());
+$("import-file").addEventListener("change", async (e) => {
+  const f = e.target.files && e.target.files[0];
+  e.target.value = "";
+  if (!f) return;
+  try {
+    const data = JSON.parse(await f.text());
+    const r = await post("/api/profiles/import", {
+      name: f.name.replace(/\.json$/i, ""),
+      data,
+      activate: true,
+    });
+    await refreshProfileContext();
+    profileMsg("已导入并启用 " + r.name, true);
+  } catch (err) {
+    profileMsg("导入失败：" + err.message, false);
+  }
+});
+
+// ---------- 新建客户向导 ----------
+const WIZ_MODS = [
+  ["serp", "① SERP 数据采集"],
+  ["ai", "③ AI 文章生成"],
+  ["wp", "④ WordPress 发布"],
+  ["gsc", "⑤ Google 收录检查"],
+  ["psi", "⑥ PSI 技术检查"],
+  ["wc", "⑦ WooCommerce 审计"],
+  ["fb", "⑧ Facebook 发帖"],
+];
+
+function wizDomain(site) {
+  return (site || "")
+    .replace(/^https?:\/\//i, "")
+    .replace(/^sc-domain:/i, "")
+    .replace(/^www\./, "")
+    .split("/")[0]
+    .trim()
+    .toLowerCase();
+}
+
+function wizOn(key) {
+  const cb = $("wiz-mod-" + key);
+  return !!(cb && cb.checked);
+}
+
+function openWizard() {
+  const srcOpts = ['<option value="">不复制，从零开始</option>']
+    .concat(PROFILES.filter((p) => !p.broken)
+      .map((p) => `<option value="${escapeHtml(p.name)}">${escapeHtml(p.name)}</option>`))
+    .join("");
+  const mods = WIZ_MODS.map(([k, label]) =>
+    `<label class="wiz-mod"><input type="checkbox" id="wiz-mod-${k}"${["serp", "ai", "wp", "gsc"].includes(k) ? " checked" : ""}> ${label}</label>`
+  ).join("");
+  showModal(
+    "新建客户配置向导",
+    `<p class="hint">只需站点 + 所选模块的凭据，其余留空后续再补。带 <span class="req">*</span> 的建议填写。</p>
+     <label>站点 URL <span class="req">*</span><input id="wiz-site" placeholder="https://acme.com"></label>
+     <label>档案名（默认取域名）<input id="wiz-name" placeholder="acme.com"></label>
+     <label>复制已有客户（可选）<select id="wiz-clone">${srcOpts}</select></label>
+     <div class="wiz-mods">${mods}</div>
+     <div id="wiz-derived" class="hint"></div>
+     <div id="wiz-fields"></div>
+     <label>代理（可选，所有模块共用）<input id="wiz-proxy" placeholder="http://127.0.0.1:7897，留空走系统代理"></label>
+     <div id="wiz-tests"></div>
+     <div class="row">
+       <button id="wiz-test" type="button">测试已填项</button>
+       <button id="wiz-generate" type="button" class="primary">生成配置</button>
+     </div>`,
+    true,
+    { hideOk: true, cancelLabel: "关闭" }
+  );
+  $("modal-mask").querySelector(".modal").classList.add("wide");
+  $("modal-body").classList.add("scroll");
+  $("modal-title").className = "";
+
+  $("wiz-site").addEventListener("input", () => {
+    const site = $("wiz-site").value.trim();
+    const d = wizDomain(site);
+    const nameEl = $("wiz-name");
+    if (!nameEl.value || nameEl.dataset.auto === "1") {
+      nameEl.value = d;
+      nameEl.dataset.auto = "1";
+    }
+    $("wiz-derived").textContent = d
+      ? `将生成：wp_url=${site || "…"} · gsc_site_url=sc-domain:${d}`
+      : "";
+  });
+
+  WIZ_MODS.forEach(([k]) => {
+    $("wiz-mod-" + k).addEventListener("change", renderWizFields);
+  });
+
+  $("wiz-clone").addEventListener("change", async () => {
+    const src = $("wiz-clone").value;
+    if (!src) { renderWizFields(); return; }
+    try {
+      const d = await api("/api/profiles/detail?name=" + encodeURIComponent(src));
+      prefillWizard(d.config || {});
+    } catch (e) {
+      console.warn("读取源档案失败：", e.message);
+    }
+  });
+
+  $("wiz-test").addEventListener("click", () => wizRunTests());
+  $("wiz-generate").addEventListener("click", wizGenerate);
+
+  renderWizFields();
+}
+
+function renderWizFields() {
+  let h = "";
+  if (wizOn("serp")) {
+    h += `<div class="wiz-sec"><h4>① SERP 数据源</h4>
+      <label>数据源<select id="wiz-serp-provider">
+        <option value="serpbase">SerpBase</option>
+        <option value="serper">Serper.dev</option>
+      </select></label>
+      <label>API Key<input id="wiz-serp-key" type="password" placeholder="对应数据源的 Key"></label></div>`;
+  }
+  if (wizOn("ai")) {
+    // 后端 jsonify 会按字母排序，这里固定展示顺序（自定义排最后）
+    const order = ["deepseek", "u2-flash", "spark-x2.6", "custom"];
+    const keys = [
+      ...order.filter((k) => PROVIDER_PRESETS[k]),
+      ...Object.keys(PROVIDER_PRESETS).filter((k) => !order.includes(k)),
+    ];
+    const opts = keys
+      .map((k) => `<option value="${k}">${escapeHtml(PROVIDER_PRESETS[k].name || k)}</option>`)
+      .join("");
+    h += `<div class="wiz-sec"><h4>③ AI 模型</h4>
+      <label>服务商<select id="wiz-ai-provider">${opts}</select></label>
+      <label>API Key<input id="wiz-ai-key" type="password" placeholder="所选服务商的 Key"></label>
+      <label>Base URL<input id="wiz-ai-base" placeholder="选择服务商后自动填入"></label>
+      <label>Model<input id="wiz-ai-model" placeholder="选择服务商后自动填入"></label>
+      <p class="hint" id="wiz-seed-hint"></p>
+      <button id="wiz-seed" type="button">从本机 models.json 带出 Key</button></div>`;
+  }
+  if (wizOn("wp")) {
+    h += `<div class="wiz-sec"><h4>④ WordPress</h4>
+      <label>用户名<input id="wiz-wp-user" placeholder="WordPress 用户名"></label>
+      <label>应用密码<input id="wiz-wp-pwd" type="password" placeholder="用户 → 个人资料 → 应用密码"></label></div>`;
+  }
+  if (wizOn("gsc")) {
+    h += `<div class="wiz-sec"><h4>⑤ Google Search Console</h4>
+      <label>凭据文件（服务账号 JSON，相对项目根）<input id="wiz-gsc-cred" placeholder="gsc_credentials.json"></label>
+      <p class="hint">站点 URL 已由顶部域名自动生成；OAuth 个人账号可在安装后另行授权。</p></div>`;
+  }
+  if (wizOn("psi")) {
+    h += `<div class="wiz-sec"><h4>⑥ PageSpeed Insights</h4>
+      <label>Google API Key<input id="wiz-psi-key" type="password" placeholder="需启用 PageSpeed Insights API"></label></div>`;
+  }
+  if (wizOn("wc")) {
+    h += `<div class="wiz-sec"><h4>⑦ WooCommerce</h4>
+      <label>Consumer Key<input id="wiz-wc-key" type="password" placeholder="WooCommerce → 设置 → 高级 → REST API"></label>
+      <label>Consumer Secret<input id="wiz-wc-secret" type="password"></label></div>`;
+  }
+  if (wizOn("fb")) {
+    h += `<div class="wiz-sec"><h4>⑧ Facebook</h4>
+      <label>Page ID<input id="wiz-fb-id" placeholder="主页 ID"></label>
+      <label>Page Access Token<input id="wiz-fb-token" type="password" placeholder="60 天有效"></label></div>`;
+  }
+  $("wiz-fields").innerHTML = h;
+
+  const provEl = $("wiz-ai-provider");
+  if (provEl) {
+    provEl.addEventListener("change", syncWizAi);
+    syncWizAi();
+  }
+  const seedBtn = $("wiz-seed");
+  if (seedBtn) {
+    seedBtn.addEventListener("click", () => {
+      const p = $("wiz-ai-provider").value;
+      const fld = (PROVIDER_PRESETS[p] || {}).key || "deepseek_api_key";
+      const v = MODELS_KEYS[fld];
+      if (v) {
+        $("wiz-ai-key").value = v;
+        $("wiz-seed-hint").textContent = "已填入 " + fld;
+      } else {
+        $("wiz-seed-hint").textContent = "本机 models.json 里没有该服务商的 Key";
+      }
+    });
+  }
+}
+
+function syncWizAi() {
+  const p = $("wiz-ai-provider").value;
+  const preset = PROVIDER_PRESETS[p] || {};
+  const baseEl = $("wiz-ai-base");
+  const modelEl = $("wiz-ai-model");
+  if (preset.base_url !== undefined && !baseEl.value.trim()) baseEl.value = preset.base_url || "";
+  if (preset.model !== undefined && !modelEl.value.trim()) modelEl.value = preset.model || "";
+}
+
+function prefillWizard(cfg) {
+  const site = cfg.wp_url || (cfg.gsc_site_url || "").replace(/^sc-domain:/, "");
+  $("wiz-site").value = site || "";
+  $("wiz-site").dispatchEvent(new Event("input"));
+
+  const on = {
+    serp: !!(cfg.serpbase_api_key || cfg.serper_api_key),
+    ai: !!(cfg.deepseek_api_key || cfg.u2_flash_api_key || cfg.spark_x26_api_key),
+    wp: !!cfg.wp_user,
+    gsc: !!cfg.gsc_site_url,
+    psi: !!(cfg.psi_api_key || cfg.gcp_sa_credentials),
+    wc: !!cfg.wc_consumer_key,
+    fb: !!cfg.fb_page_id,
+  };
+  WIZ_MODS.forEach(([k]) => {
+    const cb = $("wiz-mod-" + k);
+    if (cb) cb.checked = !!on[k];
+  });
+  renderWizFields();
+
+  if (on.serp) {
+    $("wiz-serp-provider").value = cfg.serp_provider || "serpbase";
+    $("wiz-serp-key").value = cfg.serpbase_api_key || cfg.serper_api_key || "";
+  }
+  if (on.ai) {
+    const prov = cfg.ai_provider || "deepseek";
+    $("wiz-ai-provider").value = PROVIDER_PRESETS[prov] ? prov : "custom";
+    syncWizAi();
+    const fld = (PROVIDER_PRESETS[$("wiz-ai-provider").value] || {}).key || "deepseek_api_key";
+    $("wiz-ai-key").value = cfg[fld] || cfg.deepseek_api_key || "";
+    if (cfg.deepseek_base_url) $("wiz-ai-base").value = cfg.deepseek_base_url;
+    if (cfg.deepseek_model) $("wiz-ai-model").value = cfg.deepseek_model;
+  }
+  if (on.wp) {
+    $("wiz-wp-user").value = cfg.wp_user || "";
+    if (cfg.wp_app_password) $("wiz-wp-pwd").value = cfg.wp_app_password;
+  }
+  if (on.gsc && cfg.gsc_credentials_path) $("wiz-gsc-cred").value = cfg.gsc_credentials_path;
+  if (on.psi && cfg.psi_api_key) $("wiz-psi-key").value = cfg.psi_api_key;
+  if (on.wc) {
+    $("wiz-wc-key").value = cfg.wc_consumer_key || "";
+    $("wiz-wc-secret").value = cfg.wc_consumer_secret || "";
+  }
+  if (on.fb) {
+    $("wiz-fb-id").value = cfg.fb_page_id || "";
+    $("wiz-fb-token").value = cfg.fb_page_token || "";
+  }
+  if (cfg.proxy) $("wiz-proxy").value = cfg.proxy;
+}
+
+function wizCollect() {
+  const site = $("wiz-site").value.trim();
+  const d = wizDomain(site);
+  const cfg = {};
+  if (site) cfg.wp_url = site;
+  if (d) cfg.gsc_site_url = "sc-domain:" + d;
+
+  if (wizOn("serp")) {
+    cfg.serp_provider = $("wiz-serp-provider").value;
+    const k = $("wiz-serp-key").value.trim();
+    if (k) {
+      if (cfg.serp_provider === "serper") cfg.serper_api_key = k;
+      else cfg.serpbase_api_key = k;
+    }
+  }
+  if (wizOn("ai")) {
+    const p = $("wiz-ai-provider").value;
+    cfg.ai_provider = p;
+    const fld = (PROVIDER_PRESETS[p] || {}).key || "deepseek_api_key";
+    const k = $("wiz-ai-key").value.trim();
+    if (k) cfg[fld] = k;
+    if ($("wiz-ai-base").value.trim()) cfg.deepseek_base_url = $("wiz-ai-base").value.trim();
+    if ($("wiz-ai-model").value.trim()) cfg.deepseek_model = $("wiz-ai-model").value.trim();
+  }
+  if (wizOn("wp")) {
+    if ($("wiz-wp-user").value.trim()) cfg.wp_user = $("wiz-wp-user").value.trim();
+    if ($("wiz-wp-pwd").value.trim()) cfg.wp_app_password = $("wiz-wp-pwd").value.trim();
+  }
+  if (wizOn("gsc")) {
+    const c = $("wiz-gsc-cred").value.trim();
+    if (c) cfg.gsc_credentials_path = c;
+  }
+  if (wizOn("psi")) {
+    const k = $("wiz-psi-key").value.trim();
+    if (k) cfg.psi_api_key = k;
+  }
+  if (wizOn("wc")) {
+    if ($("wiz-wc-key").value.trim()) cfg.wc_consumer_key = $("wiz-wc-key").value.trim();
+    if ($("wiz-wc-secret").value.trim()) cfg.wc_consumer_secret = $("wiz-wc-secret").value.trim();
+  }
+  if (wizOn("fb")) {
+    if ($("wiz-fb-id").value.trim()) cfg.fb_page_id = $("wiz-fb-id").value.trim();
+    if ($("wiz-fb-token").value.trim()) cfg.fb_page_token = $("wiz-fb-token").value.trim();
+  }
+  const proxy = $("wiz-proxy").value.trim();
+  if (proxy) cfg.proxy = proxy;
+  return cfg;
+}
+
+async function wizRunTests() {
+  const cfg = wizCollect();
+  const box = $("wiz-tests");
+  box.innerHTML = '<p class="hint">测试中…（每项约数秒，请稍候）</p>';
+  const rows = [];
+
+  async function run(label, fn) {
+    try {
+      const r = await fn();
+      rows.push(`<div class="trow ok">✓ ${escapeHtml(label)}：${escapeHtml(r.message || "连接成功")}</div>`);
+    } catch (e) {
+      rows.push(`<div class="trow err">✗ ${escapeHtml(label)}：${escapeHtml(e.message)}</div>`);
+    }
+  }
+
+  if (wizOn("serp") && (cfg.serpbase_api_key || cfg.serper_api_key)) {
+    await run("SERP", () => post("/api/test-config", {
+      target: "serp", provider: cfg.serp_provider,
+      api_key: cfg.serp_provider === "serper" ? cfg.serper_api_key : cfg.serpbase_api_key,
+    }));
+  }
+  if (wizOn("ai") && (cfg.deepseek_api_key || cfg.u2_flash_api_key || cfg.spark_x26_api_key)) {
+    const p = cfg.ai_provider || "deepseek";
+    const fld = (PROVIDER_PRESETS[p] || {}).key || "deepseek_api_key";
+    await run("AI 模型", () => post("/api/test-ai", {
+      provider: p, api_key: cfg[fld],
+      base_url: cfg.deepseek_base_url || "", model: cfg.deepseek_model || "",
+    }));
+  }
+  if (wizOn("wp") && cfg.wp_user && cfg.wp_app_password) {
+    await run("WordPress", () => post("/api/test-config", {
+      target: "wordpress", wp_url: cfg.wp_url, wp_user: cfg.wp_user, wp_app_password: cfg.wp_app_password,
+    }));
+  }
+  if (wizOn("gsc") && cfg.gsc_site_url && cfg.gsc_credentials_path) {
+    await run("GSC", () => post("/api/test-config", {
+      target: "gsc", gsc_site_url: cfg.gsc_site_url, gsc_credentials_path: cfg.gsc_credentials_path,
+    }));
+  }
+  if (wizOn("psi") && cfg.psi_api_key) {
+    await run("PSI", () => post("/api/test-config", { target: "psi", api_key: cfg.psi_api_key }));
+  }
+
+  box.innerHTML = rows.length
+    ? `<div class="wiz-test-box">${rows.join("")}<p class="hint">失败的项仍可先保存，之后再到配置页补填。</p></div>`
+    : '<p class="hint">没有可测试的已填项。</p>';
+}
+
+async function wizGenerate() {
+  const cfg = wizCollect();
+  const name = ($("wiz-name").value.trim() || wizDomain(cfg.wp_url) || "default");
+  const btn = $("wiz-generate");
+  btn.disabled = true;
+  btn.textContent = "生成中…";
+  try {
+    const r = await post("/api/profiles", { action: "create", name, config: cfg, activate: true });
+    closeModal();
+    await refreshProfileContext();
+    profileMsg("已生成并启用档案 " + r.name, true);
+  } catch (e) {
+    btn.disabled = false;
+    btn.textContent = "生成配置";
+    $("wiz-tests").innerHTML = `<p class="msg-err">生成失败：${escapeHtml(e.message)}</p>`;
+  }
+}
+
+$("btn-wizard").addEventListener("click", openWizard);
+
 // ---------- ① 数据采集 ----------
 function selectedChannels() {
   return [...document.querySelectorAll(".collect-channel:checked")].map((el) => el.value);
@@ -754,6 +1326,38 @@ $("btn-tech-check").addEventListener("click", async () => {
         html += `<p class="msg-err">⚠️ ${r.schema.parse_errors} 处 JSON-LD 解析失败</p>`;
       }
     }
+    const m = r.meta || {};
+    html += `<h3>Meta</h3><p style="font-size:13px">title=${m.title ? escapeHtml(m.title) : "无"}｜description=${m.description ? `${escapeHtml(m.description)}（${m.description.length} 字）` : "无"}｜canonical=${m.canonical ? escapeHtml(m.canonical) : "无"}｜og_title=${m.og_title ? "有" : "无"}｜og_image=${m.og_image ? "有" : "无"}</p>`;
+    const hi = r.html_issues || {};
+    const ph = hi.placeholder_images || [];
+    const mixed = hi.mixed_content || [];
+    html += `<h3>站点探针</h3><p style="font-size:13px">懒加载属性 ${hi.lazy_attrs || 0} 处｜占位图 ${ph.length} 处｜混合内容 http:// ${mixed.length} 处</p>`;
+    if (ph.length) {
+      html += `<table class="mini"><tbody>`;
+      for (const it of ph.slice(0, 5)) {
+        html += `<tr><td>${escapeHtml(it.src)}</td><td>→ ${escapeHtml(it.data_src)}</td></tr>`;
+      }
+      html += `</tbody></table>`;
+    }
+    if (mixed.length) {
+      html += `<table class="mini"><tbody>`;
+      for (const u of mixed.slice(0, 5)) {
+        html += `<tr><td colspan="2" style="color:var(--warn)">${escapeHtml(u)}</td></tr>`;
+      }
+      html += `</tbody></table>`;
+    }
+    if (Array.isArray(r.product_schema)) {
+      html += `<h3>Product schema</h3>`;
+      if (!r.product_schema.length) {
+        html += `<p class="msg-ok">✓ brand / offers（price·availability·shippingDetails·hasMerchantReturnPolicy）/ sku·gtin 齐全</p>`;
+      } else {
+        html += `<table class="mini"><tbody>`;
+        for (const it of r.product_schema) {
+          html += `<tr><td style="color:var(--warn)">⚠️ ${escapeHtml(it.item)}</td><td>${escapeHtml(it.detail)}</td></tr>`;
+        }
+        html += `</tbody></table>`;
+      }
+    }
     const broken = r.broken_links || [];
     html += `<h3>死链检查</h3>`;
     if (!broken.length) {
@@ -771,6 +1375,45 @@ $("btn-tech-check").addEventListener("click", async () => {
   } finally {
     btn.disabled = false;
     btn.textContent = "开始检查";
+  }
+});
+// WooCommerce 产品审计（slug/描述/主图/属性/尺码/品牌）
+$("btn-wc-audit").addEventListener("click", async () => {
+  const btn = $("btn-wc-audit");
+  const result = $("wca-result");
+  btn.disabled = true;
+  btn.textContent = "审计中…";
+  result.innerHTML = "";
+  try {
+    const data = await post("/api/wc-audit", {
+      status: $("wca-status").value,
+      brand: $("wca-brand").value.trim(),
+      limit: parseInt($("wca-limit").value || "0", 10) || 0,
+    });
+    const s = data.summary || {};
+    let html = `<h3>汇总</h3><p style="font-size:13px">共 ${s.total} 个产品，有问题 ${s.with_issues} 个：fail ${s.fail} 处 / warn ${s.warn} 处</p>`;
+    const rows = (data.products || []).filter((r) => r.issues && r.issues.length);
+    if (!rows.length) {
+      html += `<p class="msg-ok">✓ 全部通过</p>`;
+    } else {
+      html += `<table class="mini"><thead><tr><th>产品</th><th>级别</th><th>问题</th></tr></thead><tbody>`;
+      for (const r of rows) {
+        for (const it of r.issues) {
+          const color = it.level === "fail" ? "var(--err)" : "var(--warn)";
+          html += `<tr><td>${escapeHtml(r.name)}</td><td style="color:${color}">${it.level}</td><td>${escapeHtml(it.item)}：${escapeHtml(it.detail)}</td></tr>`;
+        }
+      }
+      html += `</tbody></table>`;
+    }
+    for (const d of data.duplicates || []) {
+      html += `<p class="msg-err">⚠️ 重复 slug：${escapeHtml(d.slug)}（id: ${escapeHtml(String(d.ids.join(", ")))}）</p>`;
+    }
+    result.innerHTML = html;
+  } catch (e) {
+    result.innerHTML = `<p class="msg-err">✗ ${escapeHtml(e.message)}</p>`;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "开始审计";
   }
 });
 // ---------- ⑦ 文件 ----------
@@ -1151,8 +1794,12 @@ function setupBadCount(d) {
   return (c.missing || 0) + (c.pending || 0) + (c.unknown || 0);
 }
 
+function isBlockingState(s) {
+  return s === "missing" || s === "pending" || s === "unknown";
+}
+
 function setupModalHtml(d) {
-  let html = `<p class="hint" style="margin:0 0 10px">下面三项是 F3 / F4 还缺的外部输入，不影响已有功能。</p><div class="setup-body">`;
+  let html = `<p class="hint" style="margin:0 0 10px">阻塞项需要外部输入才能推进；标「已决策暂缓」的是需求方已拍板不做的，不计入阻塞。</p><div class="setup-body">`;
   for (const it of d.items || []) {
     const how = (it.how || []).length
       ? `<ol class="setup-how">${it.how.map((h) => `<li>${escapeHtml(h)}</li>`).join("")}</ol>`
@@ -1179,7 +1826,8 @@ function openSetupModal() {
   if (!setupData) return;
   const bad = setupBadCount(setupData);
   showModal(
-    bad ? `待接入项（${bad} 项）` : "待接入项（已全部就绪）",
+    bad ? `待接入项（${bad} 项阻塞${(setupData.deferred || 0) ? ` · ${setupData.deferred} 项已暂缓` : ""}）`
+        : "待接入项（已全部就绪）",
     setupModalHtml(setupData),
     bad === 0,
     { hideOk: true, cancelLabel: "关闭" }
@@ -1208,7 +1856,7 @@ async function loadSetupStatus(force = false) {
     $("btn-setup-num").textContent = bad;
     chip.hidden = bad === 0;   // 全部就绪就不占位置
     chip.title = bad
-      ? (d.items || []).filter((i) => i.state !== "ready").map((i) => i.title).join(" · ")
+      ? (d.items || []).filter((i) => isBlockingState(i.state)).map((i) => i.title).join(" · ")
       : "";
   } catch (e) {
     // 这个按钮是辅助信息，取不到就静默隐藏，别在首页报红
@@ -1221,10 +1869,15 @@ $("btn-setup").addEventListener("click", openSetupModal);
 
 // ---------- 初始化 ----------
 checkConfig();
+loadProfiles();
 loadConfig();
 loadSkillStatus();
 loadSetupStatus().then(() => {
-  // 每次重新打开站点，自动弹一次详情；关掉本轮就不再弹，点按钮随时能再看
-  if (setupData && setupBadCount(setupData) > 0) openSetupModal();
+  // 每次重新打开站点，自动弹一次详情；关掉本轮就不再弹，点按钮随时能再看。
+  // 但若此刻已有弹窗（例如用户已经在配置向导里），不再抢屏，等下次刷新再提示。
+  const mask = $("modal-mask");
+  if (setupData && setupBadCount(setupData) > 0 && !mask.classList.contains("on")) {
+    openSetupModal();
+  }
 });
 silentUpdateCheck();

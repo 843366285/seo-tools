@@ -1,200 +1,146 @@
----
-name: fitfeverwear-product-page
-description: Product detail page (PDP) content template for fitfeverwear.com, adapted from Gymshark-style PDP structure for a B2B swimwear/activewear manufacturer. Use when writing or reviewing a product page. Do not fabricate prices, MOQ, certifications, or lead times.
----
+# fitfeverwear 产品详情页（PDP）模板 · C 端版 v2
 
-# fitfeverwear 产品详情页模板
-
-> **用途**：写产品详情页（PDP）时套用本模板。结构参考 Gymshark 等高转化 DTC 产品页，
-> 但按 fitfeverwear 的 B2B 定位改造——访客是采购/品牌方，转化目标是**询盘**而非直接下单。
+> 适用站点：`https://fitfeverwear.com`（WordPress + WooCommerce，美国市场，价格带 $39–$49）
+> 品牌：**FitFever**（域名 fitfeverwear.com；GYMQUASAR 仅后台账户名，不用于前台）
+> 产品线：SculptBack™ 反向交叉美背运动文胸 / CloudSkin™ 高腰瑜伽裤 / Matching Set 两件套
+> 素材来源：`data/pdp-source/`（需求方提供的 AI 案例 + HIIT 面料指南）
 >
-> **规则**：与 SKILL.md 一致——不编造价格、MOQ、认证、交期。拿不到依据的写「怎么判断」，
-> 不写数字；确实需要数字的地方用 `[待需求方确认]` 占位。
+> **三条硬规则**
+> 1. 价格 / 成分 / 认证 / 交期 / 尺码：**宁可不写，不能编**。缺失用 `[confirm: ...]` 标出，不要猜。
+> 2. **引证**：任何性能断言（"深蹲不透""回弹 90%"）必须给出来源（学术文献 / 官方文档 / 品牌实测），并在文末「引用来源」列出；无来源的断言不得写成事实。
+> 3. C 端话术：**禁止** MOQ / Request a Quote / OEM / 询盘 / 报价 / wholesale 等 B2B 词（`06 --channel product` 会 fail）。
 
-## 与 Gymshark 的异同
+---
 
-| 维度 | Gymshark（DTC 参考） | fitfeverwear（B2B 适配） |
+## 0. 发布前必填（缺任何一项都不要生成，先向需求方要）
+
+| 字段 | 说明 |
+|---|---|
+| 🔴 产品名称 | 英文全称（含系列名，如 CloudSkin™） |
+| 🔴 价格 | 美元定价；不写促销价除非已确认 |
+| 🔴 颜色 | 逐个列出（如 Midnight Black / Sage Green / Mocha / Dusty Rose） |
+| 🔴 尺码表 | S / M / L / XL **分开**，含腰围/臀围/内缝（inch + cm） |
+| 🔴 成分 | 精确到百分比（如 75% Recycled Polyamide, 25% Elastane） |
+| 🔴 主图 | 真实产品图 URL（**不得**用 `prod_loading.gif`） |
+| 🔴 退货政策 | 天数与条件（用于「售后」段与退货政策结构化数据） |
+
+---
+
+## 1. SEO Meta（控制搜索结果摘要）
+
+- **Meta Title**（≤ 60 字符，含品牌 FitFever）：
+  `CloudSkin™ Buttery-Soft High-Waisted Yoga Leggings – No Front Seam | FitFever`
+- **Meta Description**（≤ 160 字符，含核心词 + 卖点）：
+  `Experience weightless, squat-proof comfort. Our high-waisted naked-feel yoga leggings feature a seamless front, no-roll tummy control & matching bra set.`
+
+> 需要屏蔽摘要时用 `noindex`（单页）/ `max-snippet`（限制长度），见 GSC 文档「精选摘要和您的网站」。
+
+---
+
+## 2. H1 与首屏（10 秒抓住注意力）
+
+- **H1**：`CloudSkin™ Buttery-Soft High-Waisted Yoga Leggings – Squat-Proof & No Front Seam`
+  （套装页：`CloudSkin™ 2-Piece Matching Yoga Set – Criss-Cross Bra & High-Waisted Leggings`）
+- **Sub-headline**（直击动作痛点，一句话）：
+  `Weightless, second-skin softness meets squat-proof confidence — seamless front, stay-put high waistband, designed to pair with our SculptBack™ Criss-Cross Sports Bra.`
+- **4 个核心卖点**（短句，可配图标）：
+  1. Zero Front Seam – No Camel Toe
+  2. 100% Squat-Proof Opacity
+  3. Stay-Put High Waistband（4.5 in / 11.5 cm）
+  4. Sweat-Wicking & Brushed Matte Finish
+
+---
+
+## 3. 面料与结构（E-E-A-T 核心区）
+
+- **成分**：`75% Recycled Polyamide (Nylon), 25% Elastane (Spandex)`
+- **结构亮点**：
+  - 4-Way Recovery Elasticity（高 gauge 氨纶回弹）
+  - Glute-Contouring V-Seam（后臀 V 形剪裁）
+  - Gusseted Crotch & Flatlock Stitching（菱形裆片 + 平锁缝）
+  - 腰头：`4.5-inch (11.5 cm) contoured waistband`
+- **🔍 引证（每条断言一行来源）**：
+  - 断言：`高弹面料在大幅拉伸后快速回弹` → 来源：`[confirm: 需品牌实测或面料厂数据]`
+  - 断言：`合成纤维比纯棉降低心率漂移 8.4%` → 来源：`IJSPP 服装热湿舒适性研究（见 data/pdp-source/hiit-fabric-guide-and-yoga-template.txt）`
+  - 断言：`高冲击运动乳房位移可达 15 cm` → 来源：`University of Portsmouth 乳腺健康研究（同上）`
+
+> 没有来源的性能断言，要么标 `[confirm: ...]`，要么删掉。
+
+---
+
+## 4. 场景与对比表（方便 AI 抽取 + 提升转化）
+
+| 维度 | 普通低弹运动服 | FitFever 瑜伽系列 |
 |---|---|---|
-| 首屏转化 | Add to Bag | Request a Quote / 询盘表单 |
-| 价格 | 直接标价 | `[待确认]` 或用「价格区间 + 询盘」 |
-| MOQ | 无 | 必写（占位符） |
-| 面料/工艺 | 产品故事 + 技术卖点 | 同结构，但强调**可核查的**成分与测试标准 |
-| 尺码 | 模特数据 + 尺码表 | 尺码范围 + 定制尺码能力 |
-| 信任元素 | 用户评价 | 评价 + **质检流程 / 测试报告 / 合作流程** |
-| 配送 | 快递时效 | 打样 + 大货交期（占位符） |
+| 前裆与腰部 | 有缝线摩擦、腰头下滑卷边 | 无前裆缝 + 加宽包裹高腰 |
+| 拉伸回弹 | 膝臀易变形起包 | 高弹锦氨混纺，反复穿洗不易松垮 |
+| 遮盖透视 | 深蹲可能微透 | 高密针织，深蹲/下犬式不透 |
+| 训练适配 | 倒立/器械易移位 | 垫上瑜伽、流瑜伽、普拉提器械均适配 |
 
-## 模板结构
+---
 
-### 1. 首屏（Above the Fold）
+## 5. 尺码与合身
 
-```markdown
-# [产品名] — [一句话定位，含核心关键词]
+- **尺码表**（🔴 待需求方提供真实数据，勿编）：
 
-[主图 / 多图轮播]
+  | 尺码 | 腰围 (in/cm) | 臀围 (in/cm) | 内缝 (in/cm) |
+  |---|---|---|---|
+  | S | `[confirm]` | `[confirm]` | `[confirm]` |
+  | M | `[confirm]` | `[confirm]` | `[confirm]` |
+  | L | `[confirm]` | `[confirm]` | `[confirm]` |
+  | XL | `[confirm]` | `[confirm]` | `[confirm]` |
 
-颜色：[色卡]　尺码：[范围]　MOQ：[待需求方确认]
+- **合身建议**：`Runs True to Size`；介于两码之间、喜欢更宽松的选大一码。
+- **模特参考**：`[confirm: 身高/体重/所穿尺码]`（如放模特图，写真实数据）
 
-[Request a Quote]  [下载产品资料 PDF]
-```
+---
 
-**要点**
-- 标题含核心关键词，≤60 字符
-- 一句话定位要落在**场景**上（参考 SKILL.md 场景矩阵），如「high-support sports bra for running」
-- 主图 ≥3 张：正面 / 侧面 / 细节（面料、缝线、标签）
+## 6. 细节工艺（配细节图，4 条）
 
-### 2. 产品故事（Product Story）
+1. 一片式无前裆缝剪裁 —— 开髋、盘腿、深蹲更自在
+2. 高弹加宽腰头 —— 卷腹、前屈、扭转时不卷边
+3. 细腻亲肤触感 —— 顺滑贴肤 + 透气排汗
+4. 平整缝线工艺 —— 减少与瑜伽垫/器械摩擦
 
-```markdown
-## Designed for [场景]
+---
 
-[2–3 句：这个产品为哪个场景解决什么问题，落到具体动作，不空泛。]
+## 7. FAQ（≥ 3 条，覆盖尺码 / 面料 / 售后；建议配 FAQPage Schema）
 
-- **[功能点 1]**：[具体描述，对应场景矩阵的「必写功能」]
-- **[功能点 2]**：...
-- **[功能点 3]**：...
-```
+- **Q1: Are these leggings truly squat-proof, even in lighter colors?**
+  A: `Yes. High-density interlock weave maintains full opacity under tension...`（性能断言需引证，见第 3 节）
+- **Q2: 瑜伽裤是不是越紧越好？**（中文场景，可按需替换为英文）
+  A: 不是。过紧会限制腹式呼吸与动作幅度；以「贴身有包裹感、呼吸顺畅、脱下无明显勒痕」为佳。
+- **Q3: 退货/换货政策是什么？**
+  A: `[confirm: 需填真实退货政策，与第 8 节一致]`
 
-**要点**
-- 必须命中至少一个场景组合（运动类型 × 人群 × 运动特点）
-- 功能描述要可核查：说「怎么判断」而不是「行业领先」
+---
 
-### 3. 面料与工艺（Fabric & Construction）
+## 8. 售后与保障
 
-```markdown
-## Fabric & Construction
+- 退货政策：`[confirm: 天数与条件]`
+- 联系：`sale@fitfeverwear.com` ｜ `+1 504-315-5113` ｜ Moorpark, CA
+- 服务承诺：Free Shipping / Money Guarantee / Online Support / Free In Store Returns（以后台实际为准）
 
-| 项目 | 说明 |
-|---|---|
-| 成分 | [待需求方确认] |
-| 克重 | [待需求方确认] |
-| 弹性 | [待需求方确认] |
-| 耐氯 | [测试标准或「怎么判断」] |
-| 抗 UV | [测试标准或「怎么判断」] |
-| 缝制工艺 | [待需求方确认] |
+---
 
-[补充：面料来源、染色工艺、环保认证（如有）]
-```
+## 9. CTA（购买向）
 
-**要点**
-- 表格是 Gymshark 页面最有效的信息载体，采购方扫一眼就能对比
-- 没有依据的数字一律占位，不写「约」「大概」等模糊值
+- `Add to Cart` / `Shop the Matching Set`
+- 套装优惠：`[confirm: 是否有 bundle 折扣]`（素材里提到 15%，需确认）
 
-### 4. 版型与尺码（Fit & Sizing）
+---
 
-```markdown
-## Fit & Sizing
+## 10. 内部备注（不发布）
 
-- **版型**：[修身 / 宽松 / 高腰 …]
-- **尺码范围**：[XS–XXL / 定制]
-- **模特数据**：[身高 / 体重 / 穿着尺码]（如有实拍）
-- **定制**：[是否支持按客户尺码表打版]
+- 目标关键词：`[confirm]`
+- 内链目标（分类页 / 相关文）：`[confirm]`
+- 发布前核查：`python scripts/06_review_checklist.py --file <本文件> --channel product --keyword "<主词>"`
 
-[尺码表图片或表格]
-```
+---
 
-### 5. 质量与认证（Quality & Compliance）★差异化核心
+## 附：素材对照
 
-```markdown
-## Quality & Compliance
-
-**质检流程**
-1. [来料检验]
-2. [制程检验]
-3. [成品检验]
-4. [测试报告]
-
-**可提供的文件**
-- [面料测试报告]
-- [色牢度 / 耐氯测试]
-- [其他认证（如有）]
-
-> 以上为可核查项，不写未经验证的「认证」名称。
-```
-
-**要点**
-- SKILL.md 原则 7：内容重心是**产品质量标准与售后服务**
-- 这一节是 B2B 采购最关心的部分，要写实、写细
-- 拿不到文件的写「可应要求提供」，不要编造
-
-### 6. 定制与打样（Customization & Sampling）
-
-```markdown
-## Customization & Sampling
-
-| 项目 | 说明 |
-|---|---|
-| 定制范围 | [OEM / ODM / 私标 / 包装] |
-| 打样周期 | [待需求方确认] |
-| 打样费用 | [待需求方确认] |
-| 大货交期 | [待需求方确认] |
-| 起订量 | [待需求方确认] |
-```
-
-### 7. 合作流程（How to Work With Us）
-
-```markdown
-## How to Work With Us
-
-1. 询盘 → 2. 沟通需求 → 3. 打样 → 4. 确认 → 5. 大货 → 6. 交付
-
-[CTA: 提交询盘]
-```
-
-**要点**
-- 让采购方知道下一步该做什么，降低决策成本
-- 流程步骤要真实，不要编造「24 小时出样」之类
-
-### 8. FAQ
-
-```markdown
-## FAQ
-
-### What is your MOQ for [product type]?
-[2–4 句，真实答案或「MOQ 按款式与工艺评估，询盘后提供」]
-
-### Do you provide fabric test reports?
-[2–4 句]
-
-### Can you customize the fabric composition?
-[2–4 句]
-
-### How long does sampling take?
-[2–4 句]
-```
-
-**要点**
-- FAQ 问句来自真实 PAA / 采购常问问题
-- 答案 2–4 句，不确定就指向询盘
-
-### 9. 结尾 CTA
-
-```markdown
-## Ready to discuss [产品名]?
-
-[Request a Quote]  [Contact Us]
-```
-
-## 结构化数据（配合工具 ⑥ 面板）
-
-发布时用工具生成并附加：
-- **Product** schema：name / image / description / brand / sku
-- **BreadcrumbList**：Home / 产品分类 / 产品名
-- **FAQPage**：上面的 FAQ
-
-> 注意：B2B 产品页通常不标价格，Product schema 里 `offers` 可省略或写 `priceCurrency` + 询盘链接。
-
-## 发布前核查（套用 ⑥ 核查清单）
-
-- [ ] 标题含核心关键词，≤60 字符
-- [ ] 命中场景组合（运动类型 × 人群 × 运动特点）
-- [ ] 功能描述可核查，无「行业领先」类空话
-- [ ] 价格/MOQ/交期/认证全部占位或真实，无编造
-- [ ] 质检流程写实
-- [ ] FAQ ≥3 条，来自真实 PAA
-- [ ] 有内部链接（指向相关产品/分类页）
-- [ ] CTA 指向真实询盘页面
-- [ ] 结构化数据已生成
-
-## Version
-
-- v0.1 — 2026-11-14 初版，参考 Gymshark PDP 结构，按 B2B 询盘目标改造
+| 素材 | 内容 | 用途 |
+|---|---|---|
+| `data/pdp-source/sculptback-crisscross-bra-and-leggings.txt` | SculptBack™ 文胸 + CloudSkin™ 瑜伽裤英文 PDP（Meta/H1/卖点/面料/FAQ Q1） | 第 1–5 节主素材 |
+| `data/pdp-source/hiit-fabric-guide-and-yoga-template.txt` | HIIT 面料指南（含 IJSPP / Portsmouth 引证）+ 瑜伽 PDP 中文模板 | 引证来源、第 3/4 节 |
