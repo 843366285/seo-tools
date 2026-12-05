@@ -19,3 +19,7 @@ docs/**
 .box-agent/
 theme-install/
 tmp_eval_s1.js
+
+# PyInstaller 构建产物（不入库）
+build/
+dist/
