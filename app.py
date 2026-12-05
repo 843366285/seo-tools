@@ -13,13 +13,14 @@ from flask import Flask, jsonify, render_template, request, send_from_directory
 
 # 确保能 import 同目录的 core.py
 sys.path.insert(0, str(Path(__file__).parent))
+import config_store  # noqa: E402
 import core  # noqa: E402
 import updater  # noqa: E402
 
 BASE_DIR = Path(__file__).parent
 DATA_DIR = BASE_DIR / "data"
-CONFIG_PATH = BASE_DIR / "config.json"
-CONFIG_EXAMPLE = BASE_DIR / "config.example.json"
+CONFIG_PATH = config_store.CONFIG_PATH
+CONFIG_EXAMPLE = config_store.CONFIG_EXAMPLE
 
 # WorkBuddy 等外部工具存放的模型配置，可作为 API Key 来源
 WORKBUDDY_MODELS = Path.home() / ".workbuddy" / "models.json"
@@ -72,24 +73,23 @@ def _seed_keys_from_models_json(cfg):
 
 
 def load_config():
-    """读取配置；若不存在则从示例复制一份，并从 models.json 补全 AI Key"""
-    first_run = not CONFIG_PATH.exists()
-    if first_run and CONFIG_EXAMPLE.exists():
-        cfg = json.loads(CONFIG_EXAMPLE.read_text(encoding="utf-8"))
-    elif CONFIG_PATH.exists():
-        cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-    else:
-        cfg = {}
+    """读取当前激活客户档案；首次运行自动迁移/初始化，并从 models.json 补全 AI Key"""
+    first_run = config_store.initialize()
+    cfg = config_store.load_active()
     if first_run and cfg:
         cfg = _seed_keys_from_models_json(cfg)
-        save_config(cfg)
+        config_store.save_profile(cfg, config_store.get_active_name())
     return cfg
 
 
 def save_config(cfg):
-    CONFIG_PATH.write_text(
-        json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8"
-    )
+    """写回当前激活档案（save_profile 会同步镜像到项目根 config.json）"""
+    name = config_store.get_active_name()
+    if not name:
+        name = config_store.create_profile(config_store.DEFAULT_NAME, cfg)
+        config_store.set_active(name)
+        return
+    config_store.save_profile(cfg, name)
 
 
 # 允许通过 /api/config 写入的字段白名单
@@ -109,6 +109,9 @@ CONFIG_KEYS = [
     "gsc_site_url",
     "gsc_credentials_path",
     "psi_api_key",
+    "gcp_sa_credentials",
+    "wc_consumer_key",
+    "wc_consumer_secret",
     "proxy",
 ]
 
@@ -120,6 +123,8 @@ SECRET_KEYS = (
     "spark_x26_api_key",
     "wp_app_password",
     "psi_api_key",
+    "wc_consumer_key",
+    "wc_consumer_secret",
 )
 
 
@@ -182,6 +187,228 @@ def update_config():
         cfg.setdefault("deepseek_model", preset["model"])
     save_config(cfg)
     return jsonify({"ok": True})
+
+
+# ---------- 客户档案（多客户配置管理） ----------
+
+def _profile_error(e):
+    return jsonify({"ok": False, "error": str(e)}), 400
+
+
+@app.route("/api/profiles", methods=["GET"])
+def profiles_list():
+    """档案列表 + 当前激活 + 本机 models.json 里可带出的 AI Key（本地使用）。"""
+    return jsonify({
+        "ok": True,
+        "active": config_store.get_active_name(),
+        "profiles": config_store.list_profiles(),
+        "models_keys": _models_json_keys(),
+    })
+
+
+def _models_json_keys():
+    """读取 ~/.workbuddy/models.json 里的 AI Key，供向导一键填充。
+
+    只读 MODELS_JSON_KEY_MAP 涉及的 id，其他密钥不读取、不回显。
+    """
+    out = {}
+    if not WORKBUDDY_MODELS.exists():
+        return out
+    try:
+        items = json.loads(WORKBUDDY_MODELS.read_text(encoding="utf-8"))
+    except Exception:
+        return out
+    if not isinstance(items, list):
+        return out
+    by_id = {}
+    for it in items:
+        if isinstance(it, dict) and it.get("id") and it.get("apiKey"):
+            by_id.setdefault(it["id"], it["apiKey"])
+    for mid, field in MODELS_JSON_KEY_MAP.items():
+        if by_id.get(mid):
+            out[field] = by_id[mid]
+    return out
+
+
+@app.route("/api/profiles/detail", methods=["GET"])
+def profiles_detail():
+    """单个档案的原始配置（用于向导「复制已有客户」）。"""
+    name = (request.args.get("name") or "").strip()
+    try:
+        return jsonify({"ok": True, "name": name, "config": config_store.describe(name)})
+    except config_store.ProfileError as e:
+        return _profile_error(e)
+
+
+@app.route("/api/profiles/export", methods=["GET"])
+def profiles_export():
+    """导出档案为 JSON 文件（交付给单独安装的客户 / 备份）。"""
+    name = (request.args.get("name") or "").strip()
+    try:
+        text = config_store.export_profile(name)
+    except config_store.ProfileError as e:
+        return _profile_error(e)
+    from flask import Response
+    return Response(
+        text,
+        mimetype="application/json",
+        headers={"Content-Disposition": f'attachment; filename="{name}.json"'},
+    )
+
+
+@app.route("/api/profiles/backups", methods=["GET"])
+def profiles_backups_list():
+    """自动备份列表（?name= 过滤；新→旧）。"""
+    name = (request.args.get("name") or "").strip()
+    try:
+        return jsonify({"ok": True, "backups": config_store.list_backups(name)})
+    except config_store.ProfileError as e:
+        return _profile_error(e)
+
+
+@app.route("/api/profiles/backups/download", methods=["GET"])
+def profiles_backup_download():
+    """下载某份备份文件。"""
+    f = (request.args.get("file") or "").strip()
+    try:
+        config_store.name_from_backup(f)  # 校验文件名合法、防路径穿越
+        path = config_store.BACKUPS_DIR / Path(f).name
+        text = path.read_text(encoding="utf-8")
+    except config_store.ProfileError as e:
+        return _profile_error(e)
+    from flask import Response
+    return Response(
+        text,
+        mimetype="application/json",
+        headers={"Content-Disposition": f'attachment; filename="{Path(f).name}"'},
+    )
+
+
+@app.route("/api/profiles/export-bundle", methods=["GET"])
+def profiles_export_bundle():
+    """把所有档案 + 自动备份打成 zip（含明文密钥，等同交付物）。"""
+    import io
+    import zipfile
+    from datetime import datetime
+
+    buf = io.BytesIO()
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr(
+            "README.txt",
+            "fitfeverwear-seo-tool 配置备份包\n"
+            f"生成时间：{stamp}\n"
+            "内容：profiles/=客户档案与激活指针；backups/=自动备份快照。\n"
+            "恢复方式：把 profiles/<name>.json 放回 data/profiles/，激活指针写入 active.txt；\n"
+            "或在工具配置页用「导入」逐个上传。压缩包含明文密钥，请妥善保管。\n",
+        )
+        z.writestr("profiles/active.txt", config_store.get_active_name())
+        for p in sorted(config_store.PROFILES_DIR.glob("*.json")):
+            z.write(p, f"profiles/{p.name}")
+        for p in sorted(config_store.BACKUPS_DIR.glob("*.json")):
+            z.write(p, f"backups/{p.name}")
+    buf.seek(0)
+    from flask import Response
+    return Response(
+        buf.getvalue(),
+        mimetype="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="ffw-config-backup-{stamp}.zip"'},
+    )
+
+
+@app.route("/api/profiles/backup", methods=["POST"])
+def profiles_backup_now():
+    """立即给某个档案（默认当前激活）存一份备份。"""
+    body = request.get_json(force=True, silent=True) or {}
+    name = (body.get("name") or "").strip() or config_store.get_active_name()
+    try:
+        fn = config_store.backup_profile(name)
+    except config_store.ProfileError as e:
+        return _profile_error(e)
+    return jsonify({"ok": True, "file": fn})
+
+
+@app.route("/api/profiles/restore", methods=["POST"])
+def profiles_restore():
+    """从备份恢复：{file, name?, activate?}。目标已存在时先自动备份现状。"""
+    body = request.get_json(force=True, silent=True) or {}
+    f = (body.get("file") or "").strip()
+    name = (body.get("name") or "").strip()
+    activate = bool(body.get("activate"))
+    try:
+        target = config_store.restore_backup(f, name=name, activate=activate)
+    except config_store.ProfileError as e:
+        return _profile_error(e)
+    return jsonify({"ok": True, "name": target, "active": config_store.get_active_name()})
+
+
+@app.route("/api/profiles/import", methods=["POST"])
+def profiles_import():
+    """导入档案：支持 multipart 文件上传或 JSON body {name?, data, activate?}。"""
+    name = (request.form.get("name") or "").strip()
+    activate = (request.form.get("activate") or "") in ("1", "true", "yes")
+    if request.files.get("file"):
+        raw = request.files["file"].read()
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except Exception as e:
+            return _profile_error(f"文件不是合法 JSON：{e}")
+        if not name:
+            fname = (request.files["file"].filename or "").rsplit(".", 1)[0]
+            name = fname
+    else:
+        body = request.get_json(force=True, silent=True) or {}
+        name = (body.get("name") or "").strip()
+        activate = bool(body.get("activate"))
+        data = body.get("data")
+    try:
+        saved = config_store.import_profile(data, name=name, activate=activate)
+    except config_store.ProfileError as e:
+        return _profile_error(e)
+    return jsonify({"ok": True, "name": saved, "active": config_store.get_active_name()})
+
+
+@app.route("/api/profiles", methods=["POST"])
+def profiles_action():
+    """档案操作：create / duplicate / rename / delete / activate。
+
+    create 可携带 config（向导生成）与 activate=True（生成后直接启用）。
+    """
+    body = request.get_json(force=True) or {}
+    action = (body.get("action") or "").lower()
+    try:
+        if action == "create":
+            cfg = config_store.sanitize_config(body.get("config") or {})
+            name = body.get("name") or config_store.suggest_name(
+                cfg.get("wp_url") or cfg.get("gsc_site_url")
+            ) or config_store.DEFAULT_NAME
+            name = config_store.normalize_name(name)
+            if config_store.profile_path(name).exists():
+                raise config_store.ProfileError(f"档案已存在：{name}")
+            config_store.save_profile(cfg, name)
+            if body.get("activate"):
+                config_store.set_active(name)
+        elif action == "duplicate":
+            source = (body.get("source") or "").strip()
+            new_name = (body.get("name") or "").strip()
+            name = config_store.duplicate_profile(source, new_name)
+            if body.get("activate"):
+                config_store.set_active(name)
+        elif action == "rename":
+            name = config_store.rename_profile(
+                (body.get("name") or "").strip(), (body.get("new_name") or "").strip()
+            )
+        elif action == "delete":
+            config_store.delete_profile((body.get("name") or "").strip())
+            name = config_store.get_active_name()
+        elif action == "activate":
+            config_store.set_active((body.get("name") or "").strip())
+            name = config_store.get_active_name()
+        else:
+            return _profile_error(f"未知的档案操作：{action}")
+    except config_store.ProfileError as e:
+        return _profile_error(e)
+    return jsonify({"ok": True, "name": name, "active": config_store.get_active_name()})
 
 
 # ---------- 标准说明书 ----------
@@ -468,12 +695,16 @@ def publish():
     if not cfg.get("wp_url") or not cfg.get("wp_user") or not cfg.get("wp_app_password"):
         return jsonify({"error": "请先在「配置」页填写 WordPress 信息"}), 400
     # 有 URL 时自动生成 JSON-LD（前端也可单独传入 jsonld_scripts）
+    # 默认仅 FAQPage：Rank Math 已输出 Article/Breadcrumb，避免 RRT 重复项
     jsonld_scripts = data.get("jsonld_scripts") or None
     if not jsonld_scripts and data.get("url"):
         try:
             built = core.build_jsonld(
                 data.get("title", ""), data.get("content_md", ""), data["url"],
                 site_url=cfg.get("wp_url"),
+                author_url=cfg.get("wp_author_url") or None,
+                publisher_logo=cfg.get("wp_publisher_logo") or None,
+                schema_types=data.get("schema_types") or cfg.get("wp_schema_types") or ["FAQPage"],
             )
             jsonld_scripts = built.get("scripts") or None
         except Exception:
@@ -488,8 +719,22 @@ def publish():
             status=data.get("status", "draft"),
             jsonld_scripts=jsonld_scripts,
         )
+        # 正式发布后 best-effort 通知 GSC（探测 + 提交 sitemap），加速新页面被发现
+        sitemap = None
+        if (data.get("status") or "draft").lower() == "publish":
+            try:
+                sm = core.submit_site_sitemap_to_gsc(
+                    cfg.get("gsc_site_url", ""),
+                    str(BASE_DIR / cfg.get("gsc_credentials_path", "gsc_credentials.json")),
+                    wp_url=cfg.get("wp_url", ""),
+                    proxies=core.proxy_from_config(cfg),
+                )
+                sitemap = {k: v for k, v in sm.items() if k != "reason"} | (
+                    {"reason": sm["reason"]} if sm.get("reason") else {})
+            except Exception:
+                sitemap = None
         return jsonify({"ok": True, "id": result.get("id"), "link": result.get("link"),
-                        "jsonld": bool(jsonld_scripts)})
+                        "jsonld": bool(jsonld_scripts), "sitemap": sitemap})
     except Exception as e:
         return jsonify({"error": core.friendly_error(e)}), 500
 
@@ -595,31 +840,56 @@ def backfill():
     """
     cfg = load_config()
     data = request.get_json(force=True)
-    scored_file = Path(data.get("scored_file") or str(DATA_DIR / "topics_scored.xlsx"))
-    if not scored_file.is_absolute():
-        scored_file = BASE_DIR / scored_file
-    if not scored_file.exists():
-        return jsonify({"error": f"找不到评分表: {scored_file}"}), 400
+    requested = data.get("scored_file")
+    if requested:
+        scored_file = Path(requested)
+        if not scored_file.is_absolute():
+            scored_file = BASE_DIR / scored_file
+        targets = [scored_file] if scored_file.exists() else []
+        default_used = True
+    else:
+        # 未指定 → 遍历全部候选评分表（排除备份/回填/MCP 派生）
+        targets = core.find_scored_candidates()
+        default_used = False
+    if not targets:
+        miss = str(scored_file) if default_used else "（无候选评分表）"
+        return jsonify({"error": f"找不到评分表: {miss}"}), 400
     site_url, cred_path, proxies = _gsc_paths(cfg)
     try:
-        analytics = core.get_search_analytics(site_url, cred_path, proxies)
-        # 对评分表里已登记 URL 逐个查收录状态
+        # 历史 URL 对齐：published_urls.txt → 各表空白「已发布URL」行（幂等）
+        n_filled, _ = core.backfill_scored_urls_from_published(targets[0])
+        for t in targets[1:]:
+            core.backfill_scored_urls_from_published(t)
+        # 180 天窗口：多数页面 30 天内无数据，窗口太短会导致回填长期 0 条
+        analytics = core.get_search_analytics(site_url, cred_path, proxies,
+                                              days=180)
         import pandas as pd
-        df = pd.read_excel(scored_file)
-        index_status = {}
-        for v in df.get("已发布URL", []).dropna().tolist():
-            url = str(v).strip()
-            if not url:
-                continue
-            try:
-                r = core.check_index(url, site_url, cred_path, proxies)
-                index_status[url] = r.get("indexStatus", {})
-            except Exception:
-                continue
-        out, info = core.backfill_tracking(scored_file, analytics, index_status)
-        return jsonify({"ok": True, "file": str(out), **info,
+        index_cache = {}          # url -> indexStatus，跨表复用
+        files = []
+        updated_total = 0
+        for scored_file in targets:
+            df = pd.read_excel(scored_file)
+            urls = [
+                str(v).strip() for v in df.get("已发布URL", []).dropna().tolist()
+                if str(v).strip()
+            ]
+            for url in urls:
+                if url in index_cache:
+                    continue
+                try:
+                    r = core.check_index(url, site_url, cred_path, proxies)
+                    index_cache[url] = r.get("indexStatus", {})
+                except Exception:
+                    continue
+            out, info = core.backfill_tracking(scored_file, analytics, index_cache)
+            files.append(str(out))
+            updated_total += info.get("updated", 0)
+        return jsonify({"ok": True, "files": files,
+                        "file": files[0], "updated": updated_total,
+                        "sheets": len(targets),
                         "analytics_count": len(analytics),
-                        "index_count": len(index_status)})
+                        "index_count": len(index_cache),
+                        "history_filled": n_filled})
     except Exception as e:
         return jsonify({"error": core.friendly_error(e)}), 500
 
@@ -680,7 +950,7 @@ def checklist():
 
 @app.route("/api/jsonld", methods=["POST"])
 def jsonld():
-    """生成 JSON-LD 结构化数据（Article / FAQPage / BreadcrumbList）。"""
+    """生成 JSON-LD 结构化数据（默认 FAQPage；站点 Rank Math 已覆盖 Article/Breadcrumb）。"""
     cfg = load_config()
     data = request.get_json(force=True)
     md_text = data.get("markdown", "")
@@ -693,7 +963,9 @@ def jsonld():
         site_url=data.get("site_url") or cfg.get("wp_url"),
         image=data.get("image") or None,
         author=data.get("author") or None,
-        schema_types=data.get("schema_types") or None,
+        schema_types=data.get("schema_types") or cfg.get("wp_schema_types") or ["FAQPage"],
+        author_url=cfg.get("wp_author_url") or None,
+        publisher_logo=cfg.get("wp_publisher_logo") or None,
     )
     return jsonify({"ok": True, "items": built["items"], "scripts": built["scripts"]})
 
@@ -723,10 +995,39 @@ def tech_check():
             strategy=data.get("strategy", "mobile"),
             check_links=data.get("check_links", True),
             max_links=int(data.get("max_links", 20)),
+            sa_credentials=cfg.get("gcp_sa_credentials") or None,
         )
         return jsonify({"ok": True, "result": result})
     except Exception as e:
         return jsonify({"error": core.friendly_error(e)}), 500
+
+
+@app.route("/api/wc-audit", methods=["POST"])
+def wc_audit():
+    """WooCommerce 产品审计：slug/描述/主图/属性/尺码/品牌 + 重复 slug。
+
+    需要 config.json 填 wc_consumer_key / wc_consumer_secret；缺失时给出明确提示。
+    """
+    cfg = load_config()
+    data = request.get_json(force=True)
+    status = data.get("status") or "any"
+    brand = (data.get("brand") or "").strip()
+    try:
+        limit = int(data.get("limit") or 0)
+    except (TypeError, ValueError):
+        limit = 0
+    try:
+        products = core.wc_list_products(
+            cfg, proxies=core.proxy_from_config(cfg), status=status)
+    except Exception as e:
+        return jsonify({"error": core.friendly_error(e)}), 500
+    if brand:
+        products = [p for p in products
+                    if brand.lower() in (p.get("name") or "").lower()]
+    if limit > 0:
+        products = products[:limit]
+    out = core.wc_audit_products(products, brand_allow=cfg.get("wc_brand"))
+    return jsonify({"ok": True, "status": status, **out})
 
 
 # ---------- ⑧ 渠道投放（UTM / 台账 / 干跑） ----------

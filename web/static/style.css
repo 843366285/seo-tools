@@ -531,3 +531,78 @@ table.mini code {
   font-size: 12px;
   color: var(--muted);
 }
+
+/* ---------- 客户档案栏 ---------- */
+.profile-bar {
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: 10px;
+  padding: 14px 16px;
+  margin-bottom: 18px;
+  background: #f8fafc;
+}
+.profile-bar-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+}
+.profile-bar-row label.grow { flex: 1; min-width: 220px; margin-bottom: 0; }
+.profile-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 10px 0 4px;
+}
+.profile-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  border: 1px solid #cbd5e1;
+  background: #fff;
+  color: #334155;
+}
+.profile-chip em { font-style: normal; color: var(--muted); font-size: 11px; }
+.profile-chip.on { border-color: var(--primary); color: var(--primary); background: #eef2ff; }
+.profile-chip.broken { border-color: var(--err); color: var(--err); }
+button.danger { border-color: var(--err); color: var(--err); }
+button.danger:hover { background: var(--err); color: #fff; }
+
+/* ---------- 配置向导 ---------- */
+.wiz-mods {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin: 4px 0 12px;
+}
+.wiz-mod { display: inline-flex; align-items: center; gap: 6px; margin: 0; font-size: 13px; }
+.wiz-sec {
+  border-left: 3px solid var(--primary);
+  background: #f8fafc;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  border-radius: 6px;
+}
+.wiz-sec h4 { margin: 0 0 8px; font-size: 13px; color: var(--text); }
+.req { color: var(--err); }
+.wiz-test-box {
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin: 8px 0;
+}
+.trow { font-size: 13px; padding: 2px 0; }
+.trow.ok { color: var(--ok); }
+.trow.err { color: var(--err); }
+
+/* 备份历史列表 */
+.bk-row { display: flex; align-items: center; gap: 10px; font-size: 13px; padding: 6px 4px; border-bottom: 1px solid #eee; }
+.bk-row:last-child { border-bottom: none; }
+.bk-time { color: var(--ink2); min-width: 130px; }
+.bk-size { color: var(--ink2); min-width: 70px; }
+.bk-cur { color: var(--ok); font-size: 12px; }
+.bk-restore { margin-left: auto; }
+.bk-dl { color: var(--accent); text-decoration: none; }
+#modal-body.scroll { max-height: 55vh; overflow-y: auto; }

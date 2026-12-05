@@ -14,3 +14,8 @@ __pycache__/
 # 文档只保留对外交付的 docx；docs 下的 md 文档不入库（本地保留）
 docs/**
 !docs/*.docx
+
+# 运行时状态与临时资产：agent 任务注册表 / 主题安装包 / 临时调试脚本
+.box-agent/
+theme-install/
+tmp_eval_s1.js

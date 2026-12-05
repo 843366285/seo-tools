@@ -212,8 +212,8 @@ How do I know if swimwear is chlorine resistant?"></textarea></label>
     </div>
 
     <div class="card">
-      <h2>结构化数据（JSON-LD） <span class="tag">Article / FAQ / Breadcrumb</span></h2>
-      <p class="hint">从正文自动生成 Article、FAQPage、BreadcrumbList 结构化数据，发布时拼在正文开头提交给 WordPress。</p>
+      <h2>结构化数据（JSON-LD） <span class="tag">FAQPage（Article/Breadcrumb 交给 Rank Math）</span></h2>
+      <p class="hint">默认只生成 FAQPage（Rank Math 已输出 Article / BreadcrumbList，重复注入会被 RRT 报「Articles: 2 valid items」）；发布时拼在正文开头提交给 WordPress。需要完整三件请传 schema_types。</p>
       <div class="row">
         <label class="grow">文章标题<input id="jd-title" placeholder="文章标题"></label>
         <label class="grow">文章 URL<input id="jd-url" placeholder="https://fitfeverwear.com/blog/..."></label>
@@ -239,6 +239,24 @@ How do I know if swimwear is chlorine resistant?"></textarea></label>
         <button id="btn-tech-check" class="primary">开始检查</button>
       </div>
       <div id="tech-result" class="result"></div>
+    </div>
+
+    <div class="card">
+      <h2>WooCommerce 产品审计 <span class="tag">REST API</span></h2>
+      <p class="hint">批量审计产品：中文 slug、占位符描述、随机 slug、占位主图判 fail；描述过短、缺 alt、复合色、尺码未拆分、品牌不符判 warn；同时检测重复 slug。需要先在配置页填写 WooCommerce REST key（设置 → 高级 → REST API）。</p>
+      <div class="row">
+        <label>状态
+          <select id="wca-status">
+            <option value="publish" selected>已发布 publish</option>
+            <option value="draft">草稿 draft</option>
+            <option value="any">全部 any</option>
+          </select>
+        </label>
+        <label class="grow">按名称筛选<input id="wca-brand" placeholder="留空 = 全部产品"></label>
+        <label>上限<input id="wca-limit" type="number" min="0" value="0" style="width:70px"></label>
+        <button id="btn-wc-audit" class="primary">开始审计</button>
+      </div>
+      <div id="wca-result" class="result"></div>
     </div>
   </section>
 
@@ -300,7 +318,27 @@ How do I know if swimwear is chlorine resistant?"></textarea></label>
   <section id="tab-config" class="panel">
     <div class="card">
       <h2>⚙ 配置</h2>
-      <p class="hint">API Key 仅保存在本机 config.json，不会上传。留空则不修改。</p>
+      <p class="hint">API Key 仅保存在本机（客户档案与 config.json），不会上传。留空则不修改。</p>
+
+      <div class="profile-bar">
+        <div class="profile-bar-row">
+          <label class="grow">当前客户档案
+            <select id="profile-select"></select>
+          </label>
+          <button id="btn-wizard" type="button" title="分步填写必要信息，一键生成新客户配置">＋ 新建向导</button>
+          <button id="btn-dup-profile" type="button" title="复制当前档案为一个新客户（服务商/代理等设置直接继承）">复制当前</button>
+          <button id="btn-export-profile" type="button" title="导出当前档案为 JSON，交付给单独安装的客户">导出</button>
+          <button id="btn-backups-profile" type="button" title="查看自动备份：每次保存/重命名都会留一份快照，可恢复">备份历史</button>
+          <button id="btn-bundle-profile" type="button" title="把全部档案与备份打包成 zip（含明文密钥），用于仓库外保存">备份包</button>
+          <button id="btn-import-profile" type="button" title="导入客户回传的 JSON 档案">导入</button>
+          <button id="btn-rename-profile" type="button">重命名</button>
+          <button id="btn-del-profile" type="button" class="danger">删除</button>
+        </div>
+        <div id="profile-list" class="profile-list"></div>
+        <span id="profile-msg" class="msg"></span>
+        <input type="file" id="import-file" accept="application/json,.json" hidden>
+        <p class="hint">切换档案后，下方表单与所有功能都使用所选客户的配置；保存时会同步到 config.json 供 CLI 脚本读取。</p>
+      </div>
 
       <div class="config-group" data-group="serp">
         <h3><span class="step-badge">1</span><span class="group-name">Google SERP 数据源</span><span class="group-tag">数据采集</span></h3>

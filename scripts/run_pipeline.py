@@ -56,7 +56,7 @@ def load_config():
     return json.loads(cfg_path.read_text(encoding="utf-8"))
 
 
-def load_seeds():
+def load_seeds(seeds_path=None):
     """读取种子词列表。
 
     data/pipeline_seeds.json 格式：
@@ -67,7 +67,8 @@ def load_seeds():
 
     如果文件不存在，返回内置默认种子词。
     """
-    seeds_path = PROJECT_ROOT / "data" / "pipeline_seeds.json"
+    seeds_path = (Path(seeds_path) if seeds_path
+                 else PROJECT_ROOT / "data" / "pipeline_seeds.json")
     if seeds_path.exists():
         seeds = json.loads(seeds_path.read_text(encoding="utf-8"))
         if isinstance(seeds, list) and seeds:
@@ -93,9 +94,72 @@ def load_published_urls():
 # 流水线步骤
 # ---------------------------------------------------------------------------
 
-def run_serp_collect(seed_cfg, output_dir):
-    """① SERP 采集：种子词 → 检索式 → Excel"""
+def run_baseline(urls, output_dir):
+    """⓿ 基线：对已发布 URL 批量跑确定性技术检查（PSI 除外），存 site_baseline.json。
+
+    目的：站点改动的效果需要可对比——每次运行都留一份当次快照，改前/改后各跑
+    一次即可 diff；也是流水线里唯一不消耗 Serper/GSC 额度的站点级健康检查。
+    """
+    if not urls:
+        return {"status": "skip", "reason": "没有已发布 URL（data/published_urls.txt 为空）"}
+
+    cfg = load_config()
+    proxies = core.proxy_from_config(cfg)
+    output_dir = Path(output_dir).resolve()
+    output_dir.mkdir(parents=True, exist_ok=True)
+    def check_one(url):
+        try:
+            r = core.tech_check(url, psi_api_key=None, proxies=proxies,
+                                check_links=False)
+        except Exception as e:
+            return {"url": url, "p0_count": 1,
+                    "errors": [core.friendly_error(e)]}
+        issues = r.get("html_issues") or {}
+        fetch_failed = any("页面抓取失败" in e for e in (r.get("errors") or []))
+        ph = len(issues.get("placeholder_images") or [])
+        mixed = len(issues.get("mixed_content") or [])
+        broken = len(r.get("broken_links") or [])
+        ps = r.get("product_schema")
+        return {
+            "url": url,
+            "schema_types": list((r.get("schema") or {}).get("types") or []),
+            "has_description": bool(((r.get("meta") or {}).get("description"))),
+            "placeholder_images": ph,
+            "mixed_content": mixed,
+            "broken_links": broken,
+            "product_schema_issues": (len(ps) if ps is not None else None),
+            "p0_count": ph + mixed + broken + (1 if fetch_failed else 0),
+            # 「本次未跑 PSI」是预期行为（基线不消耗额度），不算错误
+            "errors": [e for e in (r.get("errors") or [])
+                        if "本次未跑 PSI" not in e],
+        }
+
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        rows = list(pool.map(check_one, urls))
+
+    out_path = output_dir / "site_baseline.json"
+    out_path.write_text(json.dumps(rows, ensure_ascii=False, indent=2),
+                        encoding="utf-8")
+    return {
+        "status": "ok",
+        "total": len(rows),
+        "p0": sum(x["p0_count"] for x in rows),
+        "no_desc": sum(1 for x in rows if not x["has_description"]),
+        "file": str(out_path.relative_to(PROJECT_ROOT)),
+    }
+
+
+def run_serp_collect(seed_cfg, output_dir, skip_done=False):
+    """① SERP 采集：种子词 → 检索式 → Excel
+
+    skip_done=True（--incremental-serp）时，已在 data/serp_seed_log.json
+    登记完成的 seed 直接跳过，避免重复烧额度；重采需先删日志或不带该参数。
+    """
     seed = seed_cfg["seed"]
+    if skip_done and core.serp_seed_done(seed):
+        return {"seed": seed, "status": "skip",
+                "reason": "已采集过（增量模式）；强制重采请删 data/serp_seed_log.json 或不加 --incremental-serp"}
     mode = seed_cfg.get("mode", "standard")
     gl = seed_cfg.get("gl", "us")
     hl = seed_cfg.get("hl", "en")
@@ -159,6 +223,11 @@ def run_serp_collect(seed_cfg, output_dir):
     safe_name = "".join(c if c.isalnum() else "_" for c in seed).strip("_")
     out_path = output_dir / f"serp_raw_{safe_name}.xlsx"
     df.to_excel(out_path, index=False)
+    # 记录本 seed 已完成（供下次 --incremental-serp 跳过）
+    try:
+        core.mark_serp_seed_done(seed, len(queries), len(df), str(out_path))
+    except Exception:
+        pass
 
     return {
         "seed": seed,
@@ -203,31 +272,64 @@ def run_gsc_check(urls, output_dir):
     site_url = cfg.get("gsc_site_url", "sc-domain:fitfeverwear.com")
     proxies = core.proxy_from_config(cfg)
 
-    results = []
-    for url in urls:
+    # 24h 缓存：同一天重复跑流水线不必逐条重查（省时间也省 API 配额）
+    cache_path = PROJECT_ROOT / "data" / "gsc_index_cache.json"
+    try:
+        cache = json.loads(cache_path.read_text(encoding="utf-8"))
+    except Exception:
+        cache = {}
+    now = time.time()
+    ttl = 24 * 3600
+
+    def fetch_one(url):
+        hit = cache.get(url)
+        if hit and (now - hit.get("ts", 0)) < ttl:
+            return {
+                "url": url, "status": "cached",
+                "verdict": hit.get("verdict", "N/A"),
+                "coverageState": hit.get("coverageState", "N/A"),
+                "lastCrawlTime": hit.get("lastCrawlTime", ""),
+            }
         try:
             result = core.check_index(url, site_url, str(creds_path), proxies=proxies)
             status = result.get("indexStatus", {})
-            results.append({
+            row = {
                 "url": url,
                 "status": "ok",
                 "verdict": status.get("verdict", "N/A"),
                 "coverageState": status.get("coverageState", "N/A"),
                 "lastCrawlTime": status.get("lastCrawlTime", ""),
                 "inspectionLink": result.get("inspectionLink", ""),
-            })
+            }
+            cache[url] = {
+                "ts": now,
+                "verdict": row["verdict"],
+                "coverageState": row["coverageState"],
+                "lastCrawlTime": row["lastCrawlTime"],
+            }
+            return row
         except Exception as e:
-            results.append({"url": url, "status": "error", "reason": core.friendly_error(e)})
+            return {"url": url, "status": "error", "reason": core.friendly_error(e)}
+
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        results = list(pool.map(fetch_one, urls))
+
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    cache_path.write_text(json.dumps(cache, ensure_ascii=False, indent=2),
+                          encoding="utf-8")
 
     out_path = output_dir / "gsc_report.json"
     out_path.write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
 
     ok = sum(1 for r in results if r["status"] == "ok")
-    err = len(results) - ok
+    cached = sum(1 for r in results if r["status"] == "cached")
+    err = len(results) - ok - cached
     return {
         "status": "ok",
         "total": len(results),
         "ok": ok,
+        "cached": cached,
         "error": err,
         "file": str(out_path.relative_to(PROJECT_ROOT)),
     }
@@ -259,49 +361,76 @@ def run_sitemap_submit(output_dir):
 
 
 def run_backfill(output_dir):
-    """⑤+ 效果回填：拉 Search Analytics + 查收录 → 回填最新评分表 M–R 列。"""
+    """⑤+ 效果回填：拉 Search Analytics + 查收录 → 逐张评分表回填 M–R 列。
+
+    多 seed / 多内容线并存时对每张候选评分表各回填一次（analytics 只拉一次、
+    收录状态跨表复用），避免只更新「最新一张」。
+    """
     cfg = load_config()
     site_url = cfg.get("gsc_site_url", "")
     creds_path = PROJECT_ROOT / cfg.get("gsc_credentials_path", "gsc_credentials.json")
     if not creds_path.exists():
         return {"status": "error", "reason": f"缺少 GSC 凭据文件：{creds_path}"}
 
-    # 找最新评分表（data/pipeline/**/topics_scored_*.xlsx 与 data/topics_scored*.xlsx）
+    # 候选评分表（排除备份/回填输出/MCP 派生）
     candidates = sorted(
-        (PROJECT_ROOT / "data").glob("**/topics_scored*.xlsx"),
+        (
+            p for p in (PROJECT_ROOT / "data").glob("**/topics_scored*.xlsx")
+            if not any(tag in p.name.lower() for tag in ("bak", "backfilled", "_mcp"))
+        ),
         key=lambda p: p.stat().st_mtime,
         reverse=True,
     )
     if not candidates:
         return {"status": "skip", "reason": "没有评分表"}
-    scored_file = candidates[0]
 
     proxies = core.proxy_from_config(cfg)
     try:
-        analytics = core.get_search_analytics(site_url, str(creds_path), proxies)
+        # 180 天窗口：多数页面 30 天内无数据，窗口太短会导致回填长期 0 条
+        analytics = core.get_search_analytics(site_url, str(creds_path), proxies,
+                                             days=180)
     except Exception as e:
         return {"status": "error", "reason": f"拉取 Search Analytics 失败: {core.friendly_error(e)}"}
 
     import pandas as pd
-    df = pd.read_excel(scored_file)
-    index_status = {}
-    for v in df.get("已发布URL", []).dropna().tolist():
-        url = str(v).strip()
-        if not url:
-            continue
+    index_cache = {}          # url -> indexStatus，跨表复用
+    files = []
+    total_updated = 0
+    for scored_file in candidates:
+        # 历史 URL 对齐：published_urls.txt → 该表空白 O 列（幂等）
         try:
-            r = core.check_index(url, site_url, str(creds_path), proxies)
-            index_status[url] = r.get("indexStatus", {})
+            n_filled, _ = core.backfill_scored_urls_from_published(scored_file)
+            if n_filled:
+                print(f"↩ 历史 URL 对齐 {scored_file.name}：{n_filled} 行")
         except Exception:
-            continue
+            pass
 
-    out, info = core.backfill_tracking(scored_file, analytics, index_status)
+        df = pd.read_excel(scored_file)
+        urls = [
+            str(v).strip() for v in df.get("已发布URL", []).dropna().tolist()
+            if str(v).strip()
+        ]
+        for url in urls:
+            if url in index_cache:
+                continue
+            try:
+                r = core.check_index(url, site_url, str(creds_path), proxies)
+                index_cache[url] = r.get("indexStatus", {})
+            except Exception:
+                continue
+
+        out, info = core.backfill_tracking(scored_file, analytics, index_cache)
+        total_updated += info.get("updated", 0)
+        files.append(str(out.relative_to(PROJECT_ROOT)))
+
     return {
         "status": "ok",
-        "file": str(out.relative_to(PROJECT_ROOT)),
-        "updated": info.get("updated", 0),
+        "files": files,
+        "sheets": len(candidates),
+        "file": files[0] if files else "",
+        "updated": total_updated,
         "analytics_count": len(analytics),
-        "index_count": len(index_status),
+        "index_count": len(index_cache),
     }
 
 
@@ -320,9 +449,28 @@ def generate_report(results, output_dir):
         f"",
         f"---",
         f"",
-        f"## ① SERP 采集",
+        f"## ⓿ 站点基线（site_baseline.json）",
         f"",
     ]
+
+    baseline_results = [r for r in results if r.get("step") == "baseline"]
+    if baseline_results:
+        b = baseline_results[0]
+        if b["status"] == "ok":
+            lines.append(
+                f"已发布 URL **{b['total']}** 条：P0 问题 **{b['p0']}** 处，"
+                f"缺 description **{b['no_desc']}** 页 → `{b['file']}`"
+            )
+        else:
+            lines.append(f"（跳过：{b.get('reason', '')}）")
+    else:
+        lines.append("（跳过）")
+
+    lines.extend([
+        f"",
+        f"## ① SERP 采集",
+        f"",
+    ])
 
     serp_results = [r for r in results if r.get("step") == "serp"]
     if serp_results:
@@ -414,10 +562,15 @@ def generate_report(results, output_dir):
     if backfill_results:
         b = backfill_results[0]
         if b["status"] == "ok":
+            sheets = b.get("sheets", 1)
+            files_note = f"共 {sheets} 张评分表" if sheets > 1 else f"`{b['file']}`"
             lines.append(
-                f"✅ 回填 **{b['updated']}** 条 → `{b['file']}`"
+                f"✅ 回填 **{b['updated']}** 条 → {files_note}"
                 f"（Search Analytics {b['analytics_count']} 个 URL / 收录查询 {b['index_count']} 个）"
             )
+            if sheets > 1:
+                for f in b.get("files", []):
+                    lines.append(f"   - {f}")
         else:
             lines.append(f"⚠ {b.get('reason', '未知错误')}")
     else:
@@ -452,7 +605,12 @@ def main():
         epilog=__doc__,
     )
     parser.add_argument("--seed", help="只跑指定种子词（默认跑 pipeline_seeds.json 里全部）")
+    parser.add_argument("--seeds-file", default=None,
+                        help="指定种子词文件（如 data/pipeline_seeds_c.json；默认 data/pipeline_seeds.json）")
+    parser.add_argument("--skip-baseline", action="store_true", help="跳过 ⓿ 站点基线检查")
     parser.add_argument("--skip-serp", action="store_true", help="跳过 ① SERP 采集")
+    parser.add_argument("--incremental-serp", action="store_true",
+                        help="增量采集：跳过 data/serp_seed_log.json 里已完成的种子词（省额度）")
     parser.add_argument("--skip-score", action="store_true", help="跳过 ② 选题评分")
     parser.add_argument("--skip-gsc", action="store_true", help="跳过 ⑤ GSC 收录检查")
     parser.add_argument("--skip-sitemap", action="store_true", help="跳过 ⑤+ sitemap 提交")
@@ -502,12 +660,40 @@ def main():
     if args.seed:
         seeds = [{"seed": args.seed, "mode": "standard", "gl": "us", "hl": "en"}]
     else:
-        seeds = load_seeds()
+        seeds = load_seeds(args.seeds_file)
 
     print(f"\n种子词列表: {[s['seed'] for s in seeds]}")
 
     results = []
     serp_files = {}
+
+    # ⓿ 站点基线（最先跑：它是其余步骤的对照系）
+    if not args.skip_baseline:
+        print(f"\n{'─' * 40}")
+        print("⓿ 站点基线（07 技术检查，批量、不带 PSI）")
+        print(f"{'─' * 40}")
+        urls = load_published_urls()
+        # 先从 sitemap 补齐新页面（只增不删），保证基线/收录检查覆盖最新名单
+        try:
+            added, _ = core.sync_published_urls_from_sitemap()
+            if added:
+                urls = load_published_urls()
+                print(f"  ↩ sitemap 同步：新增 {added} 条（现 {len(urls)} 条）")
+        except Exception:
+            pass
+        print(f"\n已发布 URL: {len(urls)} 条")
+        try:
+            r = run_baseline(urls, output_dir)
+            r["step"] = "baseline"
+            results.append(r)
+            if r["status"] == "ok":
+                print(f"  ✅ P0 {r['p0']} 处 / 缺 description {r['no_desc']} 页 → {r['file']}")
+            else:
+                print(f"  ⚠ {r.get('reason', '未知错误')}")
+        except Exception as e:
+            traceback.print_exc()
+            results.append({"step": "baseline", "status": "error",
+                            "reason": core.friendly_error(e)})
 
     # ① SERP 采集
     if not args.skip_serp:
@@ -517,7 +703,8 @@ def main():
         for s in seeds:
             print(f"\n▶ 采集: {s['seed']} (mode={s.get('mode', 'standard')})")
             try:
-                r = run_serp_collect(s, output_dir)
+                r = run_serp_collect(s, output_dir,
+                                      skip_done=args.incremental_serp)
                 r["step"] = "serp"
                 results.append(r)
                 if r["status"] == "ok":
@@ -578,13 +765,26 @@ def main():
         print("⑤ GSC 收录检查")
         print(f"{'─' * 40}")
         urls = load_published_urls()
+        # 先从 sitemap 补齐新页面（只增不删），保证基线/收录检查覆盖最新名单
+        try:
+            added, _ = core.sync_published_urls_from_sitemap()
+            if added:
+                urls = load_published_urls()
+                print(f"  ↩ sitemap 同步：新增 {added} 条（现 {len(urls)} 条）")
+        except Exception:
+            pass
         print(f"\n已发布 URL: {len(urls)} 条")
         try:
             r = run_gsc_check(urls, output_dir)
             r["step"] = "gsc"
             results.append(r)
             if r["status"] == "ok":
-                print(f"  ✅ 检查完成: {r['ok']}/{r['total']} 成功")
+                msg = f"  ✅ 检查完成: {r['ok']}/{r['total']} 成功"
+                if r.get("cached"):
+                    msg += f"（另 {r['cached']} 条 24h 缓存命中）"
+                if r.get("error"):
+                    msg += f"，{r['error']} 条失败"
+                print(msg)
             else:
                 print(f"  ⚠ {r.get('reason', '未知错误')}")
         except Exception as e:
@@ -621,7 +821,12 @@ def main():
             r["step"] = "backfill"
             results.append(r)
             if r["status"] == "ok":
-                print(f"  ✅ 回填 {r['updated']} 条 → {r['file']}")
+                sheets = r.get("sheets", 1)
+                head = f"共 {sheets} 张评分表" if sheets > 1 else r['file']
+                print(f"  ✅ 回填 {r['updated']} 条 → {head}"
+                      f"（Search Analytics {r['analytics_count']} / 收录查询 {r['index_count']}）")
+                for f in r.get("files", []):
+                    print(f"     - {f}")
             else:
                 print(f"  ⚠ {r.get('reason', '未知错误')}")
         except Exception as e:

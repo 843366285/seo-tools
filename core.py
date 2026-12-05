@@ -252,6 +252,41 @@ def serp_search(query, api_key, gl="us", hl="en", num=20, provider=None):
     )
 
 
+SERP_SEED_LOG_PATH = BASE_DIR / "data" / "serp_seed_log.json"
+
+
+def load_serp_seed_log():
+    """读 SERP 采集日志：{"seeds": {seed: {done_at, queries, rows, file}}}。"""
+    try:
+        return json.loads(SERP_SEED_LOG_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {"seeds": {}, "updated_at": ""}
+
+
+def _save_serp_seed_log(log):
+    SERP_SEED_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    log["updated_at"] = time.strftime("%Y-%m-%d %H:%M")
+    SERP_SEED_LOG_PATH.write_text(
+        json.dumps(log, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def mark_serp_seed_done(seed, queries=0, rows=0, file=""):
+    """记录某 seed 已采集完成；增量模式据此跳过重复采集（省额度）。"""
+    if not seed:
+        return
+    log = load_serp_seed_log()
+    log.setdefault("seeds", {})[seed] = {
+        "done_at": time.strftime("%Y-%m-%d %H:%M"),
+        "queries": int(queries), "rows": int(rows), "file": str(file),
+    }
+    _save_serp_seed_log(log)
+
+
+def serp_seed_done(seed):
+    """该 seed 是否已采集过（日志口径）。"""
+    return bool((load_serp_seed_log().get("seeds") or {}).get(seed))
+
+
 def resolve_serp_config(cfg):
     """按配置选出 SERP 数据源与对应的 API Key。
 
@@ -489,7 +524,23 @@ def extract_topics(df):
             "source_url": r["url"],
             "channel": platform,
         })
-    return pd.DataFrame(topics).drop_duplicates(subset=["topic"]).reset_index(drop=True)
+    out = pd.DataFrame(topics).drop_duplicates(subset=["topic"]).reset_index(drop=True)
+    # 清洗 SERP 标题缺失时残留的噪声行：裸 URL、「Pin page」等占位文本
+    def _clean(t):
+        s = str(t or "").strip()
+        if not s:
+            return False
+        low = s.lower()
+        if low.startswith(("http://", "https://", "www.")):
+            return False
+        if low.rstrip("!") in {"pin page", "pinit", "pin it", "pinterest", "tweet", "share"}:
+            return False
+        return len(s) >= 6
+    mask = out["topic"].map(_clean)
+    dropped = int((~mask).sum())
+    if dropped:
+        print(f"提示：清洗掉 {dropped} 条噪声选题（裸 URL / 占位文本）")
+    return out[mask].reset_index(drop=True)
 
 
 def score_topics(input_path, output_path):
@@ -758,6 +809,15 @@ CHANNEL_SPECS = {
     },
 }
 DEFAULT_CHANNEL = "google"
+
+# 产品详情页（C 端 PDP）核查规格。
+# 刻意不并入 CHANNEL_SPECS：③ 生成器复用「文章结构」提示词，套到 PDP 上会写出
+# 章节式博客而不是商品介绍。product 只用于 ⑥ 发布前核查，生成走 PDP 模板 + 人工。
+PRODUCT_CHANNEL = "product"
+PRODUCT_CHECK_SPEC = {
+    "name": "产品详情页（C 端 PDP）",
+    "words": (300, 1500),
+}
 
 
 def load_channel_brief(channel):
@@ -1146,8 +1206,13 @@ def publish_article(title, content_md, wp_url, wp_user, wp_app_password,
     )
     resp.raise_for_status()
     result = resp.json()
-    # 发布成功后自动登记 URL（去重），供 ⑤ 收录检查与流水线读取
-    register_published_url(result.get("link"))
+    # 仅在「正式发布」时登记：草稿对外不可抓取，登记进 published_urls.txt
+    # 会让收录检查长期误报「未收录」。转 publish 后由 sitemap 同步兜底补登记。
+    if (status or "").lower() == "publish":
+        register_published_url(result.get("link"))
+        # 回写评分表对应选题行的「已发布URL」列（按标题/slug 匹配）；
+        # 这是「发布 → 效果回填」闭环缺失的一环，失败不阻断发布。
+        write_url_to_scored(result.get("link"), title=title)
     return result
 
 
@@ -1174,8 +1239,223 @@ def register_published_url(url):
     return True
 
 
-# ---------- 质量与结构化（P1） ----------
+def sync_published_urls_from_sitemap(site_url=None, timeout=15):
+    """从站点 sitemap 同步 URL 到 data/published_urls.txt（只增不删、保留注释）。
 
+    覆盖「WP 新增页面但没人执行发布动作」的场景：收录检查 / 基线名单不再依赖人工维护。
+    返回 (added, total_now)；拿不到 sitemap 时返回 (0, None)。
+    """
+    import xml.etree.ElementTree as ET
+
+    site = (site_url or FT_SITE_URL).rstrip("/") + "/"
+    try:
+        r = requests.get(site + "sitemap_index.xml", timeout=timeout,
+                         headers={"User-Agent": "Mozilla/5.0"})
+        r.raise_for_status()
+        root = ET.fromstring(r.text)
+    except Exception:
+        return 0, None
+
+    ns = {"sm": "http://www.sitemaps.org/schemas/sitemap/0.9"}
+    submaps = [
+        e.text.strip() for e in root.findall(".//sm:loc", ns)
+        if e.text and e.text.strip().endswith(".xml")
+    ]
+    urls = []
+    for sm in submaps[:50]:
+        try:
+            rr = requests.get(sm, timeout=timeout,
+                              headers={"User-Agent": "Mozilla/5.0"})
+            rr.raise_for_status()
+            rroot = ET.fromstring(rr.text)
+            urls += [e.text.strip() for e in rroot.findall(".//sm:loc", ns) if e.text]
+        except Exception:
+            continue
+    if not urls:
+        return 0, None
+
+    PUBLISHED_URLS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    old_lines = PUBLISHED_URLS_PATH.read_text(encoding="utf-8").splitlines() \
+        if PUBLISHED_URLS_PATH.exists() else []
+    existing = {l.strip() for l in old_lines if l.strip()}
+    added = [u for u in dict.fromkeys(urls) if u not in existing]  # 去重且保序
+    if not added:
+        return 0, len(existing)
+    with PUBLISHED_URLS_PATH.open("a", encoding="utf-8") as f:
+        f.write("\n".join(added) + "\n")
+    return len(added), len(existing) + len(added)
+
+
+def _slugify(text):
+    """归一化为可比较 slug：小写、去协议/域名前缀、非字母数字中文转连字符。"""
+    s = (text or "").strip().lower()
+    s = re.sub(r"^https?://(www\.)?", "", s)
+    s = re.sub(r"\.(com|net|org|io|co)(/|$)", r"\2", s)
+    s = re.sub(r"[^a-z0-9一-鿿]+", "-", s).strip("-")
+    return s
+
+
+def find_scored_candidates(exclude=("bak", "backfilled", "_mcp")):
+    """列出全部评分表 xlsx（按 mtime 倒序，排除备份/回填/MCP 派生文件）。
+
+    多 seed / 多内容线并存时回写与回填要逐张处理，不能只认“最新一张”。
+    """
+    return sorted(
+        (
+            p for p in (BASE_DIR / "data").glob("**/topics_scored*.xlsx")
+            if not any(t in p.name.lower() for t in exclude)
+        ),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+
+
+def find_scored_file(exclude=("bak", "backfilled", "_mcp")):
+    """定位最新评分表 xlsx（排除备份/回填/MCP 衍生）。找不到返回 None。"""
+    cands = find_scored_candidates(exclude)
+    return cands[0] if cands else None
+
+
+def _write_url_into_sheet(path, url, target_title, url_slug):
+    """在单张评分表里匹配并写入「已发布URL」列。返回 True/False。"""
+    try:
+        wb = load_workbook(path)
+    except Exception:
+        return False
+    ws = wb.active
+    header = {
+        str(c.value).strip(): idx
+        for idx, c in enumerate(ws[1], start=1)
+        if c.value is not None
+    }
+    topic_col = header.get("选题", 1)
+    url_col = header.get("已发布URL", 15)
+
+    def row_text(row, col):
+        v = ws.cell(row=row, column=col).value
+        return "" if v is None else str(v).strip()
+
+    matched_row = None
+    for r in range(2, ws.max_row + 1):
+        existing = row_text(r, url_col)
+        if existing:
+            if existing.lower() == url.lower():
+                return True                  # 幂等：该表已登记过
+            continue                         # 该行已被别的 URL 占用
+        topic = row_text(r, topic_col)
+        if not topic:
+            continue
+        if target_title and topic.lower() == target_title:
+            matched_row = r
+            break
+        if url_slug and _slugify(topic) == url_slug:
+            matched_row = matched_row or r
+
+    if matched_row is None:
+        return False
+    ws.cell(row=matched_row, column=url_col).value = url
+    try:
+        wb.save(path)
+    except Exception:
+        return False
+    return True
+
+
+def write_url_to_scored(url, title=None, scored_path=None):
+    """把已发布 URL 回写到评分表对应选题行的「已发布URL」列。
+
+    多 seed / 多内容线并存时会**遍历全部候选评分表**，在第一张命中的表写入
+    （标题精确优先，其次 slug(URL 路径)==slug(选题)）；行内已有相同 URL 视为幂等。
+    全部无匹配静默跳过（返回 False）——回写失败不能阻断发布。
+    返回 (是否写入, 评分表路径或 None)。
+    """
+    url = (url or "").strip()
+    if not url:
+        return False, None
+    targets = [Path(scored_path)] if scored_path else find_scored_candidates()
+    target_title = (title or "").strip().lower()
+    path_part = urlparse(url).path.rstrip("/")
+    url_slug = path_part.rsplit("/", 1)[-1] if path_part else ""
+
+    for path in targets:
+        if not path.exists():
+            continue
+        if _write_url_into_sheet(path, url, target_title, url_slug):
+            return True, str(path)
+    return False, None
+
+
+def _fill_sheet_from_urls(path, urls):
+    """把 URL 列表按 slug 填进单张评分表的空白「已发布URL」行。返回匹配数。"""
+    try:
+        wb = load_workbook(path)
+    except Exception:
+        return 0
+    ws = wb.active
+    header = {
+        str(c.value).strip(): idx
+        for idx, c in enumerate(ws[1], start=1)
+        if c.value is not None
+    }
+    topic_col = header.get("选题", 1)
+    url_col = header.get("已发布URL", 15)
+
+    def row_text(row, col):
+        v = ws.cell(row=row, column=col).value
+        return "" if v is None else str(v).strip()
+
+    matched = 0
+    for url in urls:
+        path_part = urlparse(url).path.rstrip("/")
+        url_slug = path_part.rsplit("/", 1)[-1] if path_part else ""
+        if not url_slug:
+            continue
+        for r in range(2, ws.max_row + 1):
+            if row_text(r, url_col):
+                continue
+            topic = row_text(r, topic_col)
+            if topic and _slugify(topic) == url_slug:
+                ws.cell(row=r, column=url_col).value = url
+                matched += 1
+                break
+    if matched:
+        try:
+            wb.save(path)
+        except Exception:
+            return 0
+    return matched
+
+
+def backfill_scored_urls_from_published(scored_path=None, published_path=None):
+    """把 published_urls.txt 的 URL 按 slug 对齐到评分表空白「已发布URL」行。
+
+    解决「历史文章没有 URL 映射 → 效果回填长期 0 条」：只填空行、不覆盖已有值，
+    匹配规则与 write_url_to_scored 一致（slug(选题) == slug(URL 路径末段)）。
+    不指定 scored_path 时**遍历全部候选评分表**（多内容线并存）。
+    返回 (匹配总数, 实际处理的评分表数量)。
+    """
+    pub = Path(published_path) if published_path else PUBLISHED_URLS_PATH
+    if not pub.exists():
+        return 0, 0
+    urls = [
+        l.strip() for l in pub.read_text(encoding="utf-8").splitlines()
+        if l.strip() and not l.strip().startswith("#")
+    ]
+    if not urls:
+        return 0, 0
+    targets = [Path(scored_path)] if scored_path else find_scored_candidates()
+
+    total, processed = 0, 0
+    for path in targets:
+        if not path.exists():
+            continue
+        n = _fill_sheet_from_urls(path, urls)
+        total += n
+        processed += 1
+    return total, processed
+
+
+# ---------- 质量与结构化（P1） ----------
 
 def extract_faq(md_text):
     """从 ## FAQ 小节提取 (question, answer) 列表。
@@ -1221,7 +1501,9 @@ def build_checklist(md_text, keyword=None, title=None, paa_list=None,
     status: pass / warn / fail / skip（skip = 本渠道不适用）
     """
     channel = (channel or DEFAULT_CHANNEL).lower()
-    spec = CHANNEL_SPECS.get(channel, CHANNEL_SPECS[DEFAULT_CHANNEL])
+    is_product = channel == PRODUCT_CHANNEL
+    spec = (PRODUCT_CHECK_SPEC if is_product
+             else CHANNEL_SPECS.get(channel, CHANNEL_SPECS[DEFAULT_CHANNEL]))
     is_blog = channel == DEFAULT_CHANNEL
     text = (md_text or "").strip()
     checks = []
@@ -1229,7 +1511,7 @@ def build_checklist(md_text, keyword=None, title=None, paa_list=None,
     def add(item, status, detail):
         checks.append({"item": item, "status": status, "detail": detail})
 
-    def skip(item, detail="本渠道不适用（Google 博客专用）"):
+    def skip(item, detail="本渠道不适用"):
         checks.append({"item": item, "status": "skip", "detail": detail})
 
     plain = re.sub(r"[#*`>|\[\]()]", " ", text)
@@ -1249,6 +1531,16 @@ def build_checklist(md_text, keyword=None, title=None, paa_list=None,
         else:
             add("标题含目标关键词", "warn", "未提供关键词，无法检查")
         add("标题 ≤60 字符", "pass" if len(title_text) <= 60 else "warn",
+            f"{len(title_text)} 字符")
+    elif is_product:
+        # 详情页标题就是产品名，关键词可选；长度上限比博客宽（产品名普遍较长）
+        if keyword:
+            ok = keyword.lower() in (title_text or "").lower()
+            add("标题含目标关键词", "pass" if ok else "warn",
+                f"标题「{title_text}」{'含' if ok else '不含'}关键词「{keyword}」")
+        else:
+            add("标题含目标关键词", "skip", "未提供关键词，无法检查")
+        add("标题 ≤80 字符", "pass" if len(title_text) <= 80 else "warn",
             f"{len(title_text)} 字符")
     else:
         # 社交渠道读者扫两行决定去留，开场句必须具体、不能是广告句
@@ -1281,6 +1573,19 @@ def build_checklist(md_text, keyword=None, title=None, paa_list=None,
             add("开场 100 词内有真实评论原句与来源", "warn",
                 f"引号：{'有' if has_quote else '无'}；来源平台：{'有' if has_source else '无'}"
                 "（需人工确认）")
+    elif is_product:
+        # 详情页开场要立刻说清「谁在什么场景穿」，不能是通用广告句
+        first_120 = " ".join(words_lower[:120])
+        scene = [w for w in ("yoga", "run", "running", "gym", "train", "training",
+                            "swim", "swimming", "studio", "pilates", "hike", "hiking",
+                            "cycle", "dance")
+                 if re.search(r"\b" + w + r"\b", first_120)]
+        people = [w for w in ("beginner", "plus", "high waist", "low impact",
+                             "medium impact", "long sleeve", "strapless")
+                  if re.search(r"\b" + w + r"\b", first_120)]
+        add("开场点明场景或人群", "pass" if (scene or people) else "warn",
+            "命中：" + "、".join((scene + people)[:4]) if (scene or people)
+            else "开场 120 词内未点明运动场景或人群")
     else:
         skip("开场 100 词内有真实评论原句与来源")
 
@@ -1302,6 +1607,11 @@ def build_checklist(md_text, keyword=None, title=None, paa_list=None,
                 "第 5 个 H2 小节" + ("出现" if has_prod else "未出现") + "产品名")
         else:
             add("第 5 节引出产品", "warn", f"只有 {len(sections)} 个 H2 小节，不足 5 个")
+    elif is_product:
+        # 详情页要分段落、有结构（P1-3），但不能是博客式 H2 递进
+        h2s = re.findall(r"^##\s+(.+)$", text, flags=re.M)
+        add("有 ≥3 个分段小标题", "pass" if len(h2s) >= 3 else "warn",
+            f"{len(h2s)} 个 H2 小标题" + ("" if len(h2s) >= 3 else "，段落结构偏弱"))
     else:
         skip("第 2–4 节未出现产品名")
         skip("第 5 节引出产品")
@@ -1323,6 +1633,11 @@ def build_checklist(md_text, keyword=None, title=None, paa_list=None,
          r"|\b\d[^.]{0,60}?\b(?:most|typically|usually|generally|industry[- ]standard)\b",
          "泛化行业断言"),
     ]
+    if is_product:
+        # C 端详情页本来就有价格，起订量/交期/面料米数是 B2B 采购向，不该出现
+        risk_patterns = [p for p in risk_patterns
+                         if p[1] not in ("价格", "交期", "面料用量/起染量")]
+
     hits = []
     for pat, label in risk_patterns:
         for mm in re.finditer(pat, text, flags=re.I):
@@ -1341,13 +1656,18 @@ def build_checklist(md_text, keyword=None, title=None, paa_list=None,
             "未检测到价格/MOQ/认证/交期/泛化行业断言")
 
     # 5b. 待确认占位：拿不准的数字必须留痕，不能凭空写死，也不能带着占位发布
-    pending = PENDING_RE.findall(text)
-    if pending:
-        add("数字无待补占位", "warn",
-            f"{len(pending)} 处待确认，发布前必须处理：" +
-            "；".join(p.strip() for p in pending[:3]))
+    # product 渠道的 PDP 模板本身就带大量 [confirm: ...]，与「无占位符与示例
+    # 文本」完全同源——那边已统一拦截，这里再报一遍只是双重告警（P1-7）
+    if is_product:
+        skip("数字无待补占位", "product 渠道由「无占位符与示例文本」统一拦截")
     else:
-        add("数字无待补占位", "pass", "无 [confirm: ...] 待补项")
+        pending = PENDING_RE.findall(text)
+        if pending:
+            add("数字无待补占位", "warn",
+                f"{len(pending)} 处待确认，发布前必须处理：" +
+                "；".join(p.strip() for p in pending[:3]))
+        else:
+            add("数字无待补占位", "pass", "无 [confirm: ...] 待补项")
 
     # 6. FAQ（仅博客；社交帖子不堆 FAQ）
     if is_blog:
@@ -1361,6 +1681,17 @@ def build_checklist(md_text, keyword=None, title=None, paa_list=None,
             add("FAQ 来自真实 PAA", "pass" if matched else "warn",
                 f"{matched}/{len(paa_norm)} 条与 PAA 列表匹配" if matched
                 else "FAQ 问句与 PAA 列表无完全匹配（需人工核对）")
+    elif is_product:
+        faqs = extract_faq(text)
+        add("FAQ ≥2 个问句", "pass" if len(faqs) >= 2 else "warn",
+            f"解析到 {len(faqs)} 个 Q&A")
+        care = [w for w in ("size", "wash", "washable", "return", "shipping",
+                            "fabric", "fit")
+                if any(re.search(r"\b" + w + r"\b", q["question"], flags=re.I)
+                       for q in faqs)]
+        add("FAQ 覆盖尺码/面料/售后", "pass" if care else "warn",
+            "命中：" + "、".join(care[:3]) if care
+            else "FAQ 未覆盖尺码/洗涤/退换等高频问题")
     else:
         skip("FAQ ≥3 个问句")
         skip("FAQ 来自真实 PAA")
@@ -1375,6 +1706,11 @@ def build_checklist(md_text, keyword=None, title=None, paa_list=None,
         add("正文不带链接", "pass" if n_bare <= 0 else "fail",
             "正文无链接（链接放首条评论）" if n_bare <= 0
             else f"正文出现 {n_bare} 条链接，群组容易当广告删帖")
+    elif is_product:
+        # 详情页要有指向分类/系列的内链，占位符不算
+        n_link = n_placeholder + n_bare
+        add("有内链（分类/系列）", "pass" if n_link >= 1 else "warn",
+            f"{n_link} 条链接" if n_link else "未发现内链，建议链到分类或系列页")
     else:
         add("链接 ≤1 条", "pass" if n_bare <= 1 else "warn", f"正文 {n_bare} 条链接")
 
@@ -1397,6 +1733,14 @@ def build_checklist(md_text, keyword=None, title=None, paa_list=None,
         add("披露了身份", "pass" if disclosed else "fail",
             "有 Disclosure 行" if disclosed else "没披露身份，被发现账号就废了")
         skip("结尾有互动问题", "Reddit 不要求提问，但不要硬 CTA")
+    elif is_product:
+        # C 端详情页结尾是「买」或「看系列」，不是「联系我们报价」
+        buy = ("add to cart", "buy", "shop", "collection", "选购", "加入购物车",
+               "立即购买", "order")
+        hit_buy = any(w in tail for w in buy)
+        add("结尾是购买向 CTA", "pass" if hit_buy else "warn",
+            "检测到购买/系列引导" if hit_buy
+            else "结尾 200 词内未检测到购买向引导")
     else:
         add("结尾有适用条件", "pass" if any(
             k in tail for k in ("depends", "if you", "unless", "however", "but if")
@@ -1417,6 +1761,44 @@ def build_checklist(md_text, keyword=None, title=None, paa_list=None,
            if re.search(r"\b" + w + r"\b", " ".join(words_lower))]
     add("命中场景（运动类型）", "pass" if hit else "warn",
         "命中：" + "、".join(hit[:5]) if hit else "未检测到运动类型关键词")
+
+    # 11. PDP 专属（仅 product 渠道）：拦 B2B 残留与占位内容，兜住定位冲突
+    if is_product:
+        b2b = re.findall(r"\bMOQ\b|request\s+a\s+quote|minimum\s+order|"
+                         r"bulk\s+order|\bOEM\b|\bODM\b|factory\s+price|"
+                         r"询盘|报价", text, flags=re.I)
+        add("无 B2B 话术残留", "pass" if not b2b else "fail",
+            "未检测到 MOQ/询盘/OEM 等 B2B 表述" if not b2b
+            else f"检测到 {len(b2b)} 处 B2B 表述："
+                 + "、".join(sorted({b.strip() for b in b2b})[:4]))
+
+        ph = re.findall(r"lorem\s+ipsum|\[link to|\[confirm:|\[todo|"
+                        r"占位|待补充", text, flags=re.I)
+        add("无占位符与示例文本", "pass" if not ph else "fail",
+            "未检测到 Lorem ipsum / 占位符" if not ph
+            else f"检测到 {len(ph)} 处占位内容，发布前必须替换："
+                 + "、".join(sorted({p.strip() for p in ph})[:3]))
+
+        def _has(words):
+            return [w for w in words if re.search(re.escape(w), text, flags=re.I)]
+
+        size_hit = _has(("size", "sizing", "measurement", "inch", "cm",
+                        "bust", "waist", "hip", "尺码", "尺寸"))
+        add("有尺码/版型信息", "pass" if size_hit else "warn",
+            "命中：" + "、".join(size_hit[:4]) if size_hit
+            else "未检测到尺码或尺寸说明")
+
+        fabric_hit = _has(("fabric", "material", "nylon", "polyester", "spandex",
+                          "elastane", "cotton", "recycled", "面料", "成分", "氨纶"))
+        add("有面料/成分说明", "pass" if fabric_hit else "warn",
+            "命中：" + "、".join(fabric_hit[:4]) if fabric_hit
+            else "未检测到面料或成分说明")
+
+        policy_hit = _has(("return", "refund", "exchange", "warranty",
+                          "退换", "退货", "售后"))
+        add("提及退换/售后政策", "pass" if policy_hit else "warn",
+            "命中：" + "、".join(policy_hit[:3]) if policy_hit
+            else "未提及退换或售后，建议补充（P1-7）")
 
     summary = {
         "pass": sum(1 for c in checks if c["status"] == "pass"),
@@ -1469,26 +1851,35 @@ def _first_paragraph(md_text):
 
 
 def build_jsonld(title, md_text, url, site_url=None, date_published=None,
-                 date_modified=None, image=None, author=None, schema_types=None):
+                 date_modified=None, image=None, author=None, schema_types=None,
+                 author_url=None, publisher_logo=None):
     """生成 JSON-LD 结构化数据（Article + FAQPage + BreadcrumbList）。
 
     返回 {"items": [{type, data}], "scripts": ["<script type=\"application/ld+json\">..."]}
+
+    author_url/publisher_logo 用于补全 Article 的 author/publisher Organization：
+    Google Rich Results Test 对缺 url 的 author、缺 url/logo 的 publisher 会报
+    「非严重问题」（publisher 会被当作 LocalBusiness 候选校验）。
     """
     site_url = (site_url or "").rstrip("/")
     schema_types = schema_types or ["Article", "FAQPage", "BreadcrumbList"]
     out = []
 
     if "Article" in schema_types:
+        org_name = author or "fitfeverwear"
+        org_url = author_url or site_url or None
         article = {
             "@context": "https://schema.org",
             "@type": "Article",
             "headline": title,
             "mainEntityOfPage": {"@type": "WebPage", "@id": url},
             "url": url,
-            "author": {"@type": "Organization", "name": author or "fitfeverwear"},
-            "publisher": {"@type": "Organization", "name": author or "fitfeverwear"},
+            "author": {"@type": "Organization", "name": org_name, **({"url": org_url} if org_url else {})},
+            "publisher": {"@type": "Organization", "name": org_name, **({"url": org_url} if org_url else {})},
             "datePublished": date_published or date.today().isoformat(),
         }
+        if publisher_logo:
+            article["publisher"]["logo"] = {"@type": "ImageObject", "url": publisher_logo}
         if date_modified:
             article["dateModified"] = date_modified
         if image:
@@ -1558,19 +1949,8 @@ CWV_METRICS = {
 }
 
 
-def _run_psi(url, api_key, strategy="mobile", proxies=None):
-    resp = requests.get(
-        PSI_API,
-        params={
-            "url": url,
-            "key": api_key,
-            "strategy": strategy,
-            "category": ["PERFORMANCE", "ACCESSIBILITY", "BEST_PRACTICES", "SEO"],
-        },
-        timeout=120,
-        proxies=proxies,
-    )
-    resp.raise_for_status()
+def _psi_payload(resp, url):
+    """把 runPagespeed 响应整理成工具链契约结构（scores / audits / finalUrl）。"""
     lr = resp.json().get("lighthouseResult") or {}
     cats = lr.get("categories") or {}
     # scores 以英文分类键（performance / accessibility / best-practices / seo）为键、
@@ -1582,6 +1962,66 @@ def _run_psi(url, api_key, strategy="mobile", proxies=None):
             scores[key] = round(c["score"] * 100)
     return {"scores": scores, "audits": lr.get("audits") or {},
             "finalUrl": lr.get("finalUrl", url)}
+
+
+def _resolve_sa_path(sa_credentials):
+    """配置里的服务账号路径按项目根解析（相对路径友好）。"""
+    p = Path(sa_credentials)
+    return p if p.is_absolute() else BASE_DIR / p
+
+
+def _psi_sa_token(sa_credentials, proxies=None):
+    """用 GCP 服务账号 JSON 换 OAuth token（openid scope，PSI 实测可用）。
+
+    API Key 失效（项目未启用 PSI / key 属于别的项目）时的回落通道。
+    google-auth 延迟 import：没装该依赖的环境不受影响（回落不可用而已）。
+    """
+    from google.oauth2 import service_account
+    from google.auth.transport.requests import Request
+
+    session = requests.Session()
+    if proxies:
+        session.proxies.update(proxies)
+    creds = service_account.Credentials.from_service_account_file(
+        str(_resolve_sa_path(sa_credentials)), scopes=["openid"]
+    )
+    creds.refresh(Request(session=session))
+    return creds.token
+
+
+def _run_psi(url, api_key, strategy="mobile", proxies=None, sa_credentials=None):
+    """调 PageSpeed Insights。优先 API Key；Key 失败（如 403 未启用）时
+    用服务账号 OAuth token 回落（需 config 配 gcp_sa_credentials）。"""
+    params = {
+        "url": url,
+        "strategy": strategy,
+        "category": ["PERFORMANCE", "ACCESSIBILITY", "BEST_PRACTICES", "SEO"],
+    }
+    key_err = None
+    if api_key:
+        try:
+            resp = requests.get(PSI_API, params={**params, "key": api_key},
+                                timeout=120, proxies=proxies)
+            resp.raise_for_status()
+            return _psi_payload(resp, url)
+        except Exception as e:
+            key_err = e
+    if sa_credentials and _resolve_sa_path(sa_credentials).exists():
+        try:
+            token = _psi_sa_token(sa_credentials, proxies)
+            resp = requests.get(PSI_API, params=params, timeout=120,
+                                proxies=proxies,
+                                headers={"Authorization": f"Bearer {token}"})
+            resp.raise_for_status()
+            return _psi_payload(resp, url)
+        except Exception as e:
+            raise RuntimeError(
+                f"API Key 不可用（{key_err or '未配置'}）；"
+                f"服务账号回落也失败: {e}"
+            )
+    if key_err:
+        raise key_err
+    raise RuntimeError("未提供 PSI 凭据（api_key / sa_credentials 均为空）")
 
 
 def _parse_cwv(psi):
@@ -1640,6 +2080,38 @@ def _extract_schema(html_text):
             "parse_errors": parse_errors}
 
 
+def _extract_meta(html_text):
+    """抽 title / meta description / canonical / og 标签（T3 meta 检查）。"""
+    out = {"title": None, "description": None, "canonical": None,
+           "og_title": None, "og_description": None, "og_image": None}
+
+    def attr(tag, key):
+        m = re.search(key + r"\s*=\s*[\"']([^\"']*)[\"']", tag, flags=re.I)
+        return m.group(1).strip() if m else None
+
+    mt = re.search(r"<title[^>]*>(.*?)</title>", html_text or "",
+                   flags=re.I | re.S)
+    out["title"] = re.sub(r"\s+", " ", mt.group(1)).strip() if mt else None
+
+    mc = re.search(r"<link[^>]+rel=[\"']canonical[\"'][^>]*>",
+                   html_text or "", flags=re.I)
+    if mc:
+        out["canonical"] = attr(mc.group(0), "href")
+
+    for tag in re.findall(r"<meta\b[^>]*>", html_text or "", flags=re.I):
+        nm, prop = attr(tag, "name"), attr(tag, "property")
+        content = attr(tag, "content")
+        if nm == "description":
+            out["description"] = content
+        elif prop == "og:title":
+            out["og_title"] = content
+        elif prop == "og:description":
+            out["og_description"] = content
+        elif prop == "og:image":
+            out["og_image"] = content
+    return out
+
+
 def _check_links(html_text, base_url, proxies=None, max_links=20):
     """抽内链做 404 检查（默认最多 20 条，HEAD 不支持时回退 GET）。"""
     base = urlparse(base_url)
@@ -1673,40 +2145,224 @@ def _check_links(html_text, base_url, proxies=None, max_links=20):
     return broken
 
 
+# ---------- 站点级 HTML 探针（P0 地基核查） ----------
+
+_IMG_TAG_RE = re.compile(r"<\s*img\b[^>]*>", re.I)
+_TAG_ATTR_RE_TMPL = r"\b{attr}\s*=\s*[\"']([^\"']*)[\"']"
+# 只保留明确的加载占位图特征：blank/spacer/sprite 在主题里常是布局 spacer
+# 或装饰图标，lazy/spinner 又会命中正常懒加载大图，误报率高（P1-4）
+_LOADING_SRC_HINTS = ("prod_loading", "loading", "placeholder")
+_ATTR_URL_RE = re.compile(
+    r"\b(?:src|href|data-src|data-lazy-src|poster)\s*=\s*[\"'](https?://[^\"']+)[\"']",
+    re.I)
+
+
+def _tag_attr(tag_text, name):
+    """从单个标签字符串里取属性值（容错引号与大小写）。"""
+    m = re.search(_TAG_ATTR_RE_TMPL.format(attr=name), tag_text, flags=re.I)
+    return m.group(1) if m else None
+
+
+def scan_html_issues(html_text):
+    """站点级 HTML 探针：纯确定性判断，不发外部请求。
+
+    对应《fitfeverwear 网站改进优化方案》P0 项：
+      - placeholder_images：src 指向加载占位图、真图在 data-src（P0-2 懒加载失效，
+        列表/分类页会显示 prod_loading.gif）
+      - lazy_attrs：带懒加载属性的 img 数量（用来判断修复是否真的生效）
+      - mixed_content：页面内的 http:// 资源（P0-6，表单提交会 mixed content blocked）
+
+    返回 {"placeholder_images": [{src, data_src}], "lazy_attrs": n,
+          "mixed_content": [url]}
+    """
+    html = html_text or ""
+    placeholder_images = []
+    lazy_attrs = 0
+    seen = set()
+    mixed_content = []
+
+    for tag in _IMG_TAG_RE.findall(html):
+        src = _tag_attr(tag, "src") or ""
+        data_src = _tag_attr(tag, "data-src") or _tag_attr(tag, "data-lazy-src") or ""
+        cls = (_tag_attr(tag, "class") or "").lower()
+        if data_src or "lazy" in cls:
+            lazy_attrs += 1
+        low_src = src.lower()
+        if data_src and low_src and any(h in low_src for h in _LOADING_SRC_HINTS):
+            placeholder_images.append({"src": src[:200], "data_src": data_src[:200]})
+
+    for m in _ATTR_URL_RE.finditer(html):
+        u = m.group(1)
+        if u.lower().startswith("http://") and u not in seen:
+            seen.add(u)
+            mixed_content.append(u[:200])
+
+    return {"placeholder_images": placeholder_images, "lazy_attrs": lazy_attrs,
+            "mixed_content": mixed_content}
+
+
+_PRODUCT_ID_KEYS = ("sku", "mpn", "gtin", "gtin8", "gtin12", "gtin13", "gtin14")
+
+
+def _as_offers(v):
+    """把 offers 归一成 Offer 列表（Rank Math 可能是单个 Offer / {Offer: ..} / 数组）。"""
+    if isinstance(v, dict):
+        if "@type" in v or "price" in v:
+            return [v]
+        return [o for o in v.values() if isinstance(o, dict)]
+    if isinstance(v, list):
+        out = []
+        for o in v:
+            if isinstance(o, dict):
+                if "@type" in o or "price" in o:
+                    out.append(o)
+                else:
+                    out.extend([x for x in o.values() if isinstance(x, dict)])
+        return out
+    return []
+
+
+def scan_product_schema(html_text):
+    """Product 结构化资料核查（对齐 GSC「產品摘要」报告口径）。
+
+    只解析页面 JSON-LD，不发外部请求。返回 issues 列表 [{"item", "detail"}]：
+    - 致命：Product 缺 offers/review/aggregateRating 三选一、缺 brand、缺 sku/gtin；
+    - 改善项：offers 齐全但缺 review / aggregateRating（GSC 非致命缺失，靠真实评价积累）；
+    - 归档页 ItemList 内嵌 Product 未降级 Thing（H-78 回归信号）。
+    页面不含 Product 且无此类 ItemList 条目时返回 None；空列表 = 齐全。
+    """
+    scripts = re.findall(
+        r'<script[^>]+type=["\']application/ld\+json["\'][^>]*>(.*?)</script>',
+        html_text or "", flags=re.S | re.I,
+    )
+    products = []
+    itemlist_bare_products = 0
+    for s in scripts:
+        s = s.strip()
+        if not s:
+            continue
+        try:
+            data = json.loads(s)
+        except Exception:
+            continue
+        for obj in _iter_jsonld_objects(data):
+            t = obj.get("@type")
+            types = t if isinstance(t, list) else ([t] if t else [])
+            if "Product" in types:
+                products.append(obj)
+            if "ItemList" in types:
+                for li in (obj.get("itemListElement") or []):
+                    it = li.get("item") if isinstance(li, dict) else None
+                    itypes = it.get("@type") if isinstance(it, dict) else None
+                    itypes = itypes if isinstance(itypes, list) else ([itypes] if itypes else [])
+                    if "Product" in itypes:
+                        itemlist_bare_products += 1
+    if not products and not itemlist_bare_products:
+        return None
+
+    issues = []
+
+    def add(item, detail):
+        issues.append({"item": item, "detail": detail})
+
+    for p in products:
+        offers = _as_offers(p.get("offers"))
+        if not offers and not (p.get("review") or p.get("aggregateRating")):
+            add("缺 offers/review/aggregateRating",
+                "GSC 富媒体三选一，当前 Product 三者皆无")
+        elif offers and not (p.get("review") and p.get("aggregateRating")):
+            missing = [k for k in ("review", "aggregateRating") if not p.get(k)]
+            add("缺 " + " / ".join(missing) + "（改善项）",
+                "GSC 產品摘要列为非致命缺失：需真實評價累積後由 Rank Math 自動輸出，不可虛構")
+        if not p.get("brand"):
+            add("缺 brand", "商家清单（Merchant Listing）要求品牌名")
+        if not any(p.get(k) for k in _PRODUCT_ID_KEYS):
+            add("缺 sku/mpn/gtin", "产品摘要（Product Snippets）要求至少一个标识符")
+        if offers:
+            for key, label in (("price", "offer 缺 price"),
+                               ("availability", "offer 缺 availability"),
+                               ("shippingDetails", "offer 缺 shippingDetails"),
+                               ("hasMerchantReturnPolicy", "offer 缺 hasMerchantReturnPolicy")):
+                n = sum(1 for o in offers if not o.get(key))
+                if n:
+                    add(label, f"{n}/{len(offers)} 个 offer 缺失")
+        elif p.get("offers"):
+            add("offers 结构异常", "offers 无法解析成 Offer 列表")
+    if itemlist_bare_products:
+        add("ItemList 内嵌 Product 未降级为 Thing（H-78 回归）",
+            "%d 个归档条目会被 GSC 判「必须指定 offers/review/aggregateRating」"
+            % itemlist_bare_products)
+    return issues
+
+
 def tech_check(url, psi_api_key=None, proxies=None, strategy="mobile",
-               check_links=True, max_links=20, fetch_timeout=30):
+               check_links=True, max_links=20, fetch_timeout=30,
+               sa_credentials=None):
     """网站技术检查：PSI 分数 + CWV + 页面 Schema + 内链 404。
 
-    没有 psi_api_key 时跳过 PSI（其余照做）。
+    没有 psi_api_key 且没有 sa_credentials 时跳过 PSI（其余照做）；
+    两者任一存在即尝试 PSI，API Key 失败时自动用服务账号回落。
     """
     result = {"url": url, "psi": None, "cwv": None, "schema": None,
+              "html_issues": None, "product_schema": None, "meta": None,
               "broken_links": [], "errors": []}
 
     try:
-        resp = requests.get(url, timeout=fetch_timeout, proxies=proxies,
-                            headers={"User-Agent": "Mozilla/5.0"})
-        resp.raise_for_status()
-        html_text = resp.text
+        html_text = _fetch_page_html(url, proxies, fetch_timeout)
     except Exception as e:
         result["errors"].append(f"页面抓取失败: {e}")
         return result
 
     result["schema"] = _extract_schema(html_text)
+    result["meta"] = _extract_meta(html_text)
+    result["html_issues"] = scan_html_issues(html_text)
+    result["product_schema"] = scan_product_schema(html_text)
 
     if check_links:
         result["broken_links"] = _check_links(html_text, url, proxies, max_links)
 
-    if psi_api_key:
+    if psi_api_key or sa_credentials:
         try:
-            psi = _run_psi(url, psi_api_key, strategy, proxies)
+            psi = _run_psi(url, psi_api_key, strategy, proxies,
+                           sa_credentials=sa_credentials)
             result["psi"] = psi
             result["cwv"] = _parse_cwv(psi)
         except Exception as e:
             result["errors"].append(f"PSI 失败: {e}")
     else:
-        result["errors"].append("未配置 psi_api_key，已跳过 PSI（其余检查正常）")
+        # 注意措辞：没传凭据可能是真没配，也可能是调用方（如批量模式）故意不跑
+        result["errors"].append("本次未跑 PSI（未配置 psi_api_key / gcp_sa_credentials；其余检查正常）")
 
     return result
+
+
+def _fetch_page_html(url, proxies=None, timeout=30, tries=3):
+    """抓页面 HTML：瞬时 SSL/超时自动重试；配了代理仍失败时回落直连一次。
+
+    本站直连通常可达，代理软件抖动会导致 SSLError/Timeout；重试 + 直连兜底
+    避免把「网络抖动」误报成「页面有问题」。HTTP 错误码（404/5xx）不重试。
+    """
+    last = None
+    for i in range(tries):
+        try:
+            resp = requests.get(url, timeout=timeout, proxies=proxies,
+                                headers={"User-Agent": "Mozilla/5.0"})
+            resp.raise_for_status()
+            return resp.text
+        except (requests.exceptions.SSLError, requests.exceptions.Timeout,
+                requests.exceptions.ConnectionError) as e:
+            last = e
+            if i < tries - 1:
+                time.sleep(1.0 * (2 ** i))
+    if proxies:
+        try:
+            resp = requests.get(url, timeout=timeout, proxies=None,
+                                headers={"User-Agent": "Mozilla/5.0"})
+            resp.raise_for_status()
+            return resp.text
+        except Exception:
+            pass
+    raise last
 
 
 # ---------- 收录 ----------
@@ -1737,12 +2393,114 @@ def friendly_error(e):
     return msg
 
 
-def _gsc_session(credentials_path, proxies=None):
+# ---------- Google 账户 OAuth 通道（个人账号） ----------
+# Google API 不接受「邮箱 + 密码」直连：要么服务账号（SA），要么 OAuth 用户授权。
+# scripts/google_oauth_setup.py 一次性授权后生成 data/google-oauth-token.json；
+# 存在且 scopes 齐全则 GSC 相关调用优先用它（个人账号身份），否则回落 SA，
+# 行为与从前一致（无 token 时完全走原路径）。
+OAUTH_TOKEN_DEFAULT = BASE_DIR / "data" / "google-oauth-token.json"
+
+
+def load_google_account(path=None):
+    """读取本地登记的 Google 账户凭据（data/google-admin.txt：首行邮箱、次行密码）。
+
+    仅供人工核对或浏览器自动化等场景使用；密码不写 config、不入库（data/ 已被 .gitignore）。
+    """
+    p = Path(path) if path else BASE_DIR / "data" / "google-admin.txt"
+    if not p.exists():
+        return None
+    lines = [l.strip() for l in p.read_text(encoding="utf-8").splitlines() if l.strip()]
+    if not lines:
+        return None
+    return {
+        "email": lines[0],
+        "password": lines[1] if len(lines) > 1 else "",
+        "path": str(p),
+    }
+
+
+def _refresh_token_with_retry(creds, proxies=None, tries=3):
+    """google-auth token refresh 带重试。
+
+    本机经代理访问 oauth2.googleapis.com 时偶发 UNEXPECTED_EOF / Read timed out，
+    逐 URL 循环里一条抖动就整行失败。只对网络类异常（含 google 封装的
+    TransportError）重试；凭据类错误（401/403）直接抛出。
+    """
+    from google.auth.transport.requests import Request
+    try:
+        from google.auth import exceptions as ga_exc
+    except ImportError:  # pragma: no cover
+        ga_exc = None
+    network_errs = [requests.exceptions.SSLError,
+                    requests.exceptions.ConnectionError,
+                    requests.exceptions.Timeout]
+    if ga_exc is not None:
+        network_errs.append(ga_exc.TransportError)
+    last = None
+    for i in range(tries):
+        refresh = requests.Session()
+        if proxies:
+            refresh.proxies.update(proxies)
+        try:
+            creds.refresh(Request(session=refresh))
+            return creds
+        except Exception as e:
+            if not isinstance(e, tuple(network_errs)):
+                raise
+            last = e
+            if i < tries - 1:
+                time.sleep(1.0 * (2 ** i))
+    raise last
+
+
+def _oauth_credentials(scopes, proxies=None, token_path=None):
+    """加载本地 OAuth token（过期自动 refresh）；不可用时返回 None（调用方回落 SA）。
+
+    scopes 不全的 token 视为不可用——少一个 scope 对应接口会直接 403，
+    不如回落到服务账号，保持可用性。
+    """
+    token_file = Path(token_path) if token_path else OAUTH_TOKEN_DEFAULT
+    if not token_file.exists():
+        return None
+    try:
+        from google.auth.transport.requests import Request
+        from google.oauth2.credentials import Credentials
+
+        creds = Credentials.from_authorized_user_file(str(token_file))
+        missing = [s for s in scopes if s not in (creds.scopes or [])]
+        if missing:
+            return None
+        if not creds.valid:
+            _refresh_token_with_retry(creds, proxies)
+        return creds
+    except Exception:
+        return None
+
+
+def _oauth_token_exists():
+    """token 文件是否存在（不做网络校验），供存在性判断用。"""
+    return OAUTH_TOKEN_DEFAULT.exists()
+
+
+def _gsc_session(credentials_path, proxies=None, use_oauth=True):
     """构造 Search Console 调用用的凭据 + requests session。
 
     googleapiclient 默认用 httplib2 直连，在需要翻墙的网络里连不上 Google；
     这里改用 google-auth 签 token + requests 发请求，代理（含系统代理）才能生效。
+
+    认证优先级：本地 OAuth token（个人账号，data/google-oauth-token.json）
+    → 服务账号 JSON（credentials_path）。
     """
+    if use_oauth:
+        oauth_creds = _oauth_credentials(
+            ["https://www.googleapis.com/auth/webmasters"], proxies
+        )
+        if oauth_creds is not None:
+            session = requests.Session()
+            if proxies:
+                session.proxies.update(proxies)
+            return oauth_creds, session
+
     from google.auth.transport.requests import Request
     from google.oauth2 import service_account
 
@@ -1752,14 +2510,30 @@ def _gsc_session(credentials_path, proxies=None):
         scopes=["https://www.googleapis.com/auth/webmasters"],
     )
     if not creds.valid:
-        refresh = requests.Session()
-        if proxies:
-            refresh.proxies.update(proxies)
-        creds.refresh(Request(session=refresh))
+        _refresh_token_with_retry(creds, proxies)
     session = requests.Session()
     if proxies:
         session.proxies.update(proxies)
     return creds, session
+
+
+def _gsc_request_with_retry(session, method, url, tries=3, backoff=1.0, **kwargs):
+    """Search Console API 调用：对瞬时网络错误（SSL/连接/超时）自动重试。
+
+    本机经 Clash 访问 Google 时偶发 UNEXPECTED_EOF / Read timed out，
+    逐 URL 循环里一条抖动就整行失败。HTTP 错误码照常抛出，不重试。
+    """
+    kwargs.setdefault("timeout", 30)
+    last = None
+    for i in range(tries):
+        try:
+            return session.request(method, url, **kwargs)
+        except (requests.exceptions.SSLError, requests.exceptions.ConnectionError,
+                requests.exceptions.Timeout) as e:
+            last = e
+            if i < tries - 1:
+                time.sleep(backoff * (2 ** i))
+    raise last
 
 
 def _normalize_site_url(site_url):
@@ -1779,11 +2553,11 @@ def _normalize_site_url(site_url):
 def check_index(url, site_url, credentials_path, proxies=None):
     site_url = _normalize_site_url(site_url)
     creds, session = _gsc_session(credentials_path, proxies)
-    resp = session.post(
+    resp = _gsc_request_with_retry(
+        session, "POST",
         "https://searchconsole.googleapis.com/v1/urlInspection/index:inspect",
         headers={"Authorization": f"Bearer {creds.token}"},
         json={"inspectionUrl": url, "siteUrl": site_url, "languageCode": "en"},
-        timeout=30,
     )
     if resp.status_code in (403, 404):
         try:
@@ -1792,9 +2566,11 @@ def check_index(url, site_url, credentials_path, proxies=None):
             detail = ""
         raise RuntimeError(
             f"Search Console 拒绝访问（HTTP {resp.status_code}）："
-            f"服务账号没有属性 {site_url} 的权限，或检查的 URL 不属于该属性。"
+            f"当前凭据（服务账号或 OAuth 账户）没有属性 {site_url} 的权限，"
+            f"或检查的 URL 不属于该属性。"
             + (f" Google 返回：{detail}" if detail else "")
-            + " 请到 GSC 该属性的「设置 → 用户和权限」里把服务账号邮箱加为「用户」"
+            + " 请到 GSC 该属性的「设置 → 用户和权限」里把对应账号"
+              "（服务账号邮箱 / OAuth 账户邮箱）加为「用户」"
               "（阅读权限即可），并确认该属性已完成所有权验证。"
         )
     resp.raise_for_status()
@@ -1848,6 +2624,32 @@ def submit_sitemap(feedpath, site_url, credentials_path, proxies=None):
         return {"feedpath": feedpath, "status": resp.status_code}
 
 
+def submit_site_sitemap_to_gsc(site_url, credentials_path, wp_url=None, proxies=None):
+    """一键 best-effort：探测站点 sitemap → 未提交则提交到 GSC。
+
+    供发布入口（Web / MCP / CLI）在文章公开后调用，加速新页面被发现；
+    凭据缺失或网络抖动时返回 error 状态，不抛异常、不阻断主流程。
+    返回 {"status": "ok"|"skip"|"error", "feedpath": ..., "submitted": bool, "reason": ...}
+    """
+    if not site_url:
+        return {"status": "error", "reason": "config 缺少 gsc_site_url"}
+    if not Path(credentials_path).exists():
+        return {"status": "error", "reason": f"缺少 GSC 凭据文件：{credentials_path}"}
+    try:
+        feedpath = discover_sitemaps(wp_url or "", proxies)
+        if not feedpath:
+            return {"status": "error", "reason": "未探测到站点 sitemap"}
+        existing = [s.get("path") for s in list_sitemaps(site_url, str(credentials_path), proxies)]
+        if feedpath in existing:
+            return {"status": "skip", "feedpath": feedpath, "submitted": False,
+                    "reason": "sitemap 已在 GSC 提交过"}
+        submit_sitemap(feedpath, site_url, str(credentials_path), proxies)
+        return {"status": "ok", "feedpath": feedpath, "submitted": True}
+    except Exception as e:
+        return {"status": "error", "feedpath": locals().get("feedpath"),
+                "reason": friendly_error(e)}
+
+
 def discover_sitemaps(wp_url, proxies=None):
     """探测 WordPress 站点常见的 sitemap 地址，返回第一个可用的完整 URL。
 
@@ -1869,6 +2671,256 @@ def discover_sitemaps(wp_url, proxies=None):
     return None
 
 
+def discover_sitemaps_all(wp_url, proxies=None):
+    """列出站点所有可用的 sitemap 地址（P0-9）。
+
+    WP 核心的 wp-sitemap.xml 与插件生成的 sitemap.xml 可能同时存在，
+    GSC 只应提交其中一个——所以要先看全，而不是拿到第一个就用。
+
+    返回 [{"path": "/wp-sitemap.xml", "url": "https://..."}, ...]，顺序即探测顺序。
+    """
+    candidates = ["/sitemap.xml", "/sitemap_index.xml", "/wp-sitemap.xml"]
+    base = (wp_url or "").rstrip("/")
+    found = []
+    if not base:
+        return found
+    for path in candidates:
+        for px in (None, proxies):
+            try:
+                r = requests.get(base + path, timeout=15, proxies=px)
+            except requests.RequestException:
+                continue
+            if r.status_code == 200 and "sitemap" in r.text.lower():
+                found.append({"path": path, "url": base + path})
+                break
+    return found
+
+
+def fetch_sitemap_urls(sitemap_url, proxies=None, timeout=30, max_urls=300,
+                       _depth=0):
+    """抓 sitemap（含 sitemap index）里的 <loc> URL 列表。
+
+    用于 07 的 --from-sitemaps / --expand-sitemaps：体检一次覆盖全站，
+    不用手写页面清单（T1）。
+    """
+    try:
+        r = requests.get(sitemap_url, timeout=timeout, proxies=proxies,
+                         headers={"User-Agent": "Mozilla/5.0"})
+    except requests.RequestException:
+        return []
+    if r.status_code != 200:
+        return []
+    xml = r.text or ""
+    locs = [m.strip() for m in re.findall(r"<loc>\s*([^<\s]+)\s*</loc>", xml,
+                                          flags=re.I)]
+    if not locs:
+        return []
+    if "<sitemapindex" in xml.lower() and _depth < 2:
+        out = []
+        for sub in locs[:10]:
+            out.extend(fetch_sitemap_urls(sub, proxies, timeout, max_urls,
+                                           _depth + 1))
+    else:
+        out = locs
+    seen, res = set(), []
+    for u in out:
+        if u not in seen:
+            seen.add(u)
+            res.append(u)
+        if len(res) >= max_urls:
+            break
+    return res
+
+
+def check_urls_status(urls, proxies=None, timeout=15):
+    """批量取状态码；返回非 2xx（T2 sitemap 健康检查）。
+
+    用 allow_redirects=False 探测：4xx/5xx 记 kind="error"；3xx 记
+    kind="redirect" + location——能发现 sitemap 里的 http→https、
+    带/不带 www 等规范跳转残留（allow_redirects=True 会把它们
+    静默吃掉，看不出来）。
+    """
+    bad = []
+    ua = {"User-Agent": "Mozilla/5.0"}
+    for u in urls:
+        status, loc = None, ""
+        try:
+            r = requests.head(u, timeout=timeout, proxies=proxies,
+                              allow_redirects=False, headers=ua)
+            status, loc = r.status_code, r.headers.get("Location", "")
+        except requests.RequestException:
+            pass
+        if status in (None, 405, 501):
+            # HEAD 不被支持/失败 → 回退 GET（同样不跟随跳转）
+            try:
+                r = requests.get(u, timeout=timeout, proxies=proxies,
+                                 allow_redirects=False, headers=ua)
+                status, loc = r.status_code, r.headers.get("Location", "")
+            except requests.RequestException as e:
+                bad.append({"url": u, "status": None, "kind": "error",
+                            "error": str(e)[:120]})
+                continue
+        if status >= 400:
+            bad.append({"url": u, "status": status, "kind": "error"})
+        elif 300 <= status < 400:
+            bad.append({"url": u, "status": status, "kind": "redirect",
+                        "location": (loc or "")[:200]})
+    return bad
+
+
+# ---------- WooCommerce 产品审计（P0-5 / P0-7 / P0-8） ----------
+
+class WCCredentialError(Exception):
+    """WooCommerce REST 凭据缺失或无效。"""
+
+
+def wc_credentials(cfg):
+    """从 config.json 取 WC REST 凭据（wc_consumer_key / wc_consumer_secret）。"""
+    key = (cfg or {}).get("wc_consumer_key", "").strip()
+    sec = (cfg or {}).get("wc_consumer_secret", "").strip()
+    if not key or not sec:
+        raise WCCredentialError(
+            "config.json 缺少 wc_consumer_key / wc_consumer_secret。"
+            "在 WooCommerce → 设置 → 高级 → REST API 创建 key 后填入。")
+    return key, sec
+
+
+def wc_request(path, cfg, proxies=None, params=None, method="GET",
+               json_body=None, timeout=30):
+    """WooCommerce REST API（v3）请求，Basic Auth。"""
+    base = (cfg or {}).get("wp_url", "").rstrip("/")
+    if not base:
+        raise WCCredentialError("config.json 缺少 wp_url")
+    key, sec = wc_credentials(cfg)
+    creds = base64.b64encode(f"{key}:{sec}".encode()).decode()
+    try:
+        r = requests.request(
+            method, f"{base}/wp-json/wc/v3/{path.lstrip('/')}",
+            headers={"Authorization": f"Basic {creds}"},
+            params=params, json=json_body, timeout=timeout, proxies=proxies)
+    except requests.RequestException as e:
+        raise WCCredentialError(f"WC API 请求失败: {e}")
+    if r.status_code == 401:
+        raise WCCredentialError("WC REST 认证失败（401）：key/secret 不对，或该 key 没有读权限")
+    if r.status_code == 404:
+        raise WCCredentialError("WC REST 返回 404：WooCommerce 未启用，或 REST API 被关闭/被安全插件拦了")
+    r.raise_for_status()
+    return r.json()
+
+
+def wc_list_products(cfg, proxies=None, status="any", per_page=100, max_pages=50):
+    """分页拉取产品。status: any / publish / draft / pending / private。"""
+    out, page = [], 1
+    while page <= max_pages:
+        data = wc_request("products", cfg, proxies=proxies,
+                          params={"per_page": per_page, "page": page, "status": status})
+        if not isinstance(data, list) or not data:
+            break
+        out.extend(data)
+        if len(data) < per_page:
+            break
+        page += 1
+    return out
+
+
+_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+
+
+def wc_audit_product(p, brand_allow=None):
+    """单个产品的 P0 审计，返回 [{level, item, detail}]（level: fail / warn）。
+
+    只报确定性高的问题：占位符、中文 slug、占位主图判 fail；
+    属性未拆分、描述过短、缺 alt 判 warn（需要人工确认）。
+    """
+    issues = []
+
+    def add(level, item, detail):
+        issues.append({"level": level, "item": item, "detail": detail})
+
+    name = p.get("name") or ""
+    slug = p.get("slug") or ""
+    desc = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", p.get("description") or "")).strip()
+    short = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", p.get("short_description") or "")).strip()
+
+    if _CJK_RE.search(slug):
+        add("fail", "slug 含中文", f"/product/{slug}/")
+    elif slug and re.fullmatch(r"[a-z0-9]{6,}", slug):
+        # 名称里找不到任何能对上 slug 的词，或者名称本身就是这串乱码（如 125fdhgdf）
+        name_words = re.findall(r"[a-z]+", name.lower())
+        if not any(w in slug for w in name_words) or (name or "").lower() == slug.lower():
+            add("warn", "slug 疑似随机串", f"/product/{slug}/（与名称无关联）")
+
+    ph = re.findall(r"lorem\s+ipsum|\[link to|\[confirm:|\[todo|占位|待补充",
+                    desc + " " + short, flags=re.I)
+    if ph:
+        add("fail", "描述含占位符", "、".join(sorted({x.strip() for x in ph})[:3]))
+    if len(desc) < 200:
+        add("warn", "描述过短", f"{len(desc)} 字符（建议 ≥200）")
+
+    imgs = p.get("images") or []
+    if not imgs:
+        add("warn", "无主图", "产品没有图片")
+    for im in imgs[:1]:
+        src = im.get("src") or ""
+        if any(h in src.lower() for h in ("prod_loading", "placeholder", "loading", "spinner")):
+            add("fail", "主图是占位图", src[:160])
+        if not (im.get("alt") or "").strip():
+            add("warn", "主图缺 alt", src[:120])
+
+    for attr in p.get("attributes") or []:
+        aname = (attr.get("name") or "").lower()
+        opts = [str(o) for o in (attr.get("options") or [])]
+        if aname in ("color", "colour", "颜色"):
+            # 单色产品（variable 只有尺寸变体）是正常形态，不算「未拆分」；
+            # 只在缺颜色、或单值里塞了复合色（如 "Blue and white"）时提示。
+            # 若标题/slug 已明确标注 color-block / two-tone / multi-color，则该复合色
+            # 是有意设计而非漏拆，不再告警（以产品名作为人工确认依据）。
+            is_designed_multicolor = bool(re.search(
+                r"color[\s\-]?block|two[\s\-]?tone|multi[\s\-]?colou?r|拼色|撞色",
+                f"{name} {slug}", re.I))
+            if not opts:
+                add("warn", "颜色属性未拆分", f"{attr.get('name')} = 空")
+            elif (not is_designed_multicolor and len(opts) == 1 and
+                  re.search(r"\s+(?:and|&)\s+|[,\/\|]", opts[0] or "", re.I)):
+                add("warn", "颜色属性未拆分",
+                    f"{attr.get('name')} = {opts[0]}（复合色建议拆成多个颜色选项）")
+        if aname in ("size", "sizes", "尺码") and len(opts) == 1 and \
+                re.search(r"[A-Z]{2,}", opts[0] or ""):
+            add("warn", "尺码属性未拆分", f"{attr.get('name')} = {opts[0]}")
+        if aname in ("brand", "brands", "品牌"):
+            allow = [b.lower() for b in (brand_allow or [])]
+            bad = [o for o in opts
+                   if o.lower() not in allow and "fitfever" not in o.lower()]
+            if bad:
+                add("warn", "品牌属性非 fitfever", "、".join(bad[:4]))
+    return issues
+
+
+def wc_audit_products(products, brand_allow=None):
+    """批量审计并检测重复 slug。"""
+    rows, seen = [], {}
+    for p in products:
+        slug = p.get("slug") or ""
+        if slug:
+            seen.setdefault(slug, []).append(p.get("id"))
+        rows.append({
+            "id": p.get("id"), "name": p.get("name"), "slug": slug,
+            "status": p.get("status"), "permalink": p.get("permalink"),
+            "issues": wc_audit_product(p, brand_allow=brand_allow),
+        })
+    duplicates = [{"slug": s, "ids": ids} for s, ids in seen.items() if len(ids) > 1]
+    return {
+        "products": rows,
+        "duplicates": duplicates,
+        "summary": {
+            "total": len(rows),
+            "with_issues": sum(1 for r in rows if r["issues"]),
+            "fail": sum(1 for r in rows for i in r["issues"] if i["level"] == "fail"),
+            "warn": sum(1 for r in rows for i in r["issues"] if i["level"] == "warn"),
+        },
+    }
+
+
 # ---------- 效果数据（Search Analytics） ----------
 
 def get_search_analytics(site_url, credentials_path, proxies=None,
@@ -1881,7 +2933,8 @@ def get_search_analytics(site_url, credentials_path, proxies=None,
     creds, session = _gsc_session(credentials_path, proxies)
     end = date.today()
     start = end - timedelta(days=days - 1)
-    resp = session.post(
+    resp = _gsc_request_with_retry(
+        session, "POST",
         f"{_gsc_api_base(site_url)}/searchAnalytics/query",
         headers={"Authorization": f"Bearer {creds.token}"},
         json={
@@ -1890,7 +2943,6 @@ def get_search_analytics(site_url, credentials_path, proxies=None,
             "dimensions": dimensions or ["page"],
             "rowLimit": row_limit,
         },
-        timeout=30,
     )
     resp.raise_for_status()
     out = {}
@@ -1947,6 +2999,8 @@ def backfill_tracking(scored_path, analytics, index_status=None, output_path=Non
     for col in ("已发布URL", "收录?", "排名", "展示次数", "点击次数"):
         if col not in df.columns:
             df[col] = None
+        # 空列会被 pandas 推断成 float64，写中文（收录?）会 TypeError；统一 object
+        df[col] = df[col].astype(object)
     updated = 0
     for i in range(len(df)):
         url = df.at[i, "已发布URL"]
@@ -1987,20 +3041,23 @@ def request_indexing(url, credentials_path, proxies=None):
         "https://www.googleapis.com/auth/indexing",
         "https://www.googleapis.com/auth/webmasters.readonly",
     ]
-    try:
-        creds = service_account.Credentials.from_service_account_file(
-            str(cred_file), scopes=scopes
-        )
-        if not creds.valid:
-            refresh = requests.Session()
-            if proxies:
-                refresh.proxies.update(proxies)
-            creds.refresh(Request(session=refresh))
-    except Exception as e:
-        raise RuntimeError(
-            f"凭据无 Indexing API 权限：{e}。请到 GCP 控制台启用 Indexing API，"
-            "并在 GSC 属性的「设置 → 用户和权限」里把服务账号加为「用户」。"
-        )
+    # 优先 OAuth（个人账号）；没有可用 token 再走服务账号
+    creds = _oauth_credentials(scopes, proxies)
+    if creds is None:
+        try:
+            creds = service_account.Credentials.from_service_account_file(
+                str(cred_file), scopes=scopes
+            )
+            if not creds.valid:
+                refresh = requests.Session()
+                if proxies:
+                    refresh.proxies.update(proxies)
+                creds.refresh(Request(session=refresh))
+        except Exception as e:
+            raise RuntimeError(
+                f"凭据无 Indexing API 权限：{e}。请到 GCP 控制台启用 Indexing API，"
+                "并在 GSC 属性的「设置 → 用户和权限」里把对应账号加为「用户」。"
+            )
     session = requests.Session()
     if proxies:
         session.proxies.update(proxies)
@@ -2012,11 +3069,11 @@ def request_indexing(url, credentials_path, proxies=None):
     )
     if resp.status_code == 403:
         raise RuntimeError(
-            "Indexing API 返回 403：服务账号权限不足。需要两步：\n"
+            "Indexing API 返回 403：当前凭据权限不足。需要两步：\n"
             "1. GCP 控制台启用 Indexing API"
             "（https://console.cloud.google.com/apis/library/indexing.googleapis.com）；\n"
-            "2. GSC 该属性的「设置 → 用户和权限」里把服务账号加为 Owner 或 Full user"
-            "（Readonly 不够，Indexing API 只接受完全权限）。"
+            "2. GSC 该属性的「设置 → 用户和权限」里把对应账号（服务账号 / OAuth 账户）"
+            "加为 Owner 或 Full user（Readonly 不够，Indexing API 只接受完全权限）。"
         )
     resp.raise_for_status()
     try:
@@ -2087,12 +3144,16 @@ def test_wordpress(wp_url, wp_user, wp_app_password):
 def test_gsc(site_url, credentials_path, proxies=None):
     """验证 Search Console 凭据文件有效且能访问 API。"""
     site_url = _normalize_site_url(site_url)
-    if not credentials_path:
-        return {"ok": False, "error": "未填写凭据文件路径"}
-    cred_file = Path(credentials_path)
+    has_oauth = _oauth_token_exists()
+    if not credentials_path and not has_oauth:
+        return {"ok": False, "error": "未填写凭据文件路径，也没有 OAuth token"}
+    cred_file = (
+        Path(credentials_path) if credentials_path
+        else BASE_DIR / "gsc_credentials.json"
+    )
     if not cred_file.is_absolute():
         cred_file = BASE_DIR / cred_file
-    if not cred_file.exists():
+    if not cred_file.exists() and not has_oauth:
         return {"ok": False, "error": f"找不到凭据文件: {cred_file}"}
     if not site_url:
         return {"ok": False, "error": "未填写站点 URL"}
@@ -2558,6 +3619,20 @@ def probe_analytics_tag(site_url=FT_SITE_URL, timeout=8, use_cache=True):
     return result
 
 
+def _load_setup_decisions():
+    """读 data/setup_decisions.json：需求方对三项待接入的决策登记。
+
+    结构：{"analytics": "deferred", "inquiry": "accepted", "note": "..."}
+    deferred＝已决策暂缓（不阻塞）；accepted＝维持现状（不阻塞）。
+    文件不存在/未登记的项按原逻辑走（GA4 无标签仍报 missing，询盘仍 pending）。
+    """
+    path = BASE_DIR / "data" / "setup_decisions.json"
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
 def setup_status(cfg=None, site_url=FT_SITE_URL, use_cache=True):
     """三项待接入的真实状态，给站点顶部横幅用。
 
@@ -2589,9 +3664,14 @@ def setup_status(cfg=None, site_url=FT_SITE_URL, use_cache=True):
     })
 
     # 2. 站点统计（GA4）
+    decisions = _load_setup_decisions()
     probe = probe_analytics_tag(site_url=site_url, use_cache=use_cache)
     has_tag = probe.get("has_tag")
-    if has_tag is True:
+    if decisions.get("analytics") in ("deferred", "accepted"):
+        ga_state, ga_text = "deferred", "已决策暂缓"
+        ga_blocker = f"已登记决策：{decisions.get('note') or 'GA4 暂不做'}"
+        ga_impact = "现有流程不受影响（从未接线），仅缺转化归因层；将来重启 FB 投放前再补"
+    elif has_tag is True:
         ga_state, ga_text = "ready", "已就绪"
         ga_blocker = "站点已有统计标签"
         ga_impact = "UTM 带来的流量可以归因；要自动拉数还需 GA4 属性 ID + 服务账号权限"
@@ -2619,13 +3699,26 @@ def setup_status(cfg=None, site_url=FT_SITE_URL, use_cache=True):
     })
 
     # 3. 询盘口径
+    inq_decision = decisions.get("inquiry")
+    if inq_decision in ("deferred", "accepted"):
+        inq_state, inq_text = "deferred", "维持现状"
+        inq_blocker = (
+            f"需求方已决定：{decisions.get('note') or '询盘口径暂缓'}"
+            if inq_decision == "deferred"
+            else "需求方已决定：口径与投放关联不调整（维持现状）"
+        )
+        inq_impact = "「投放 → 询盘」自动闭环暂缺，UTM 与询盘靠人工台账对应；属已知缺口而非缺陷"
+    else:
+        inq_state, inq_text = "pending", "待定口径"
+        inq_blocker = "还没定「什么算一条询盘」"
+        inq_impact = "「投放 → 询盘」闭环最后一段接不上：知道来了多少人，不知道哪些人真的询了价"
     items.append({
         "key": "inquiry",
         "title": "「询盘」判定口径",
-        "state": "pending",
-        "state_text": "待定口径",
-        "blocker": "还没定「什么算一条询盘」",
-        "impact": "「投放 → 询盘」闭环最后一段接不上：知道来了多少人，不知道哪些人真的询了价",
+        "state": inq_state,
+        "state_text": inq_text,
+        "blocker": inq_blocker,
+        "impact": inq_impact,
         "how": [
             "表单提交：CF7 目前没装 entries 存储，提交不落库，要装插件或接 webhook",
             "邮件主题词：按主题前缀（如 Inquiry-）归集，需要邮箱 IMAP 权限",
@@ -2634,12 +3727,13 @@ def setup_status(cfg=None, site_url=FT_SITE_URL, use_cache=True):
         "evidence": "Contact Form 7 在用、无 entries 存储插件；询盘目前只存在于邮箱",
     })
 
-    counts = {"ready": 0, "missing": 0, "pending": 0, "unknown": 0}
+    counts = {"ready": 0, "missing": 0, "pending": 0, "unknown": 0, "deferred": 0}
     for it in items:
         counts[it["state"]] = counts.get(it["state"], 0) + 1
     return {
         "items": items,
         "counts": counts,
         "blockers": counts["missing"] + counts["pending"] + counts["unknown"],
+        "deferred": counts["deferred"],
         "checked_at": time.strftime("%Y-%m-%d %H:%M"),
     }

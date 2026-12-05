@@ -60,6 +60,16 @@ def _need_key(name):
     )
 
 
+def _load_cfg():
+    """读 config.json（工具类共用；缺失/损坏明确报错）。"""
+    try:
+        return json.loads((core.BASE_DIR / "config.json").read_text(encoding="utf-8"))
+    except OSError as e:
+        raise ValueError(f"读取 config.json 失败: {e}") from e
+    except json.JSONDecodeError as e:
+        raise ValueError(f"config.json 不是合法 JSON: {e}") from e
+
+
 @mcp.tool()
 def serper_dorks(
     seed: str, mode: str = "standard", competitor: str = "", channels: str = ""
@@ -193,6 +203,272 @@ def serper_collect(
             for q in plan
         ],
         "results": df.to_dict("records"),
+    }
+
+
+@mcp.tool()
+def tech_check_page(
+    url: str,
+    strategy: str = "mobile",
+    with_psi: bool = False,
+    check_links: bool = True,
+) -> dict:
+    """单页技术检查：PSI/CWV、JSON-LD、死链、站点探针（占位图/混合内容）、Product schema。
+
+    with_psi=True 才调 PageSpeed Insights（消耗 Google API Key 额度）；
+    代理连不上时自动回落直连。
+    """
+    cfg = _load_cfg()
+    kw = {
+        "psi_api_key": ((cfg.get("psi_api_key", "").strip() or None)
+                        if with_psi else None),
+        "sa_credentials": ((cfg.get("gcp_sa_credentials") or None)
+                            if with_psi else None),
+        "proxies": core.proxy_from_config(cfg),
+        "strategy": strategy,
+        "check_links": check_links,
+    }
+    r = core.tech_check(url, **kw)
+    errs = r.get("errors") or []
+    if any("页面抓取失败" in e for e in errs):
+        direct = core.tech_check(url, proxies=None, **kw)
+        d_errs = direct.get("errors") or []
+        if not any("页面抓取失败" in e for e in d_errs):
+            merged = [e for e in d_errs if "页面抓取失败" not in e]
+            merged += [e for e in errs if "页面抓取失败" not in e]
+            seen, uniq = set(), []
+            for e in merged:
+                if e not in seen:
+                    seen.add(e)
+                    uniq.append(e)
+            uniq.append("代理不可用，已回落直连")
+            direct["errors"] = uniq
+            r = direct
+    if r.get("psi"):
+        # audits 体积大且对 agent 无用，只留分数
+        r["psi"] = {k: v for k, v in r["psi"].items() if k != "audits"}
+    return r
+
+
+@mcp.tool()
+def wc_product_audit(
+    status: str = "any",
+    brand: str = "",
+    limit: int = 0,
+) -> dict:
+    """WooCommerce 产品审计：slug/描述/主图/属性/尺码/品牌问题 + 重复 slug。
+
+    需要 config.json 填 wc_consumer_key / wc_consumer_secret。
+    status: any / publish / draft；brand 按名称包含过滤；limit>0 截断数量。
+    """
+    cfg = _load_cfg()
+    try:
+        products = core.wc_list_products(
+            cfg, proxies=core.proxy_from_config(cfg), status=status)
+    except core.WCCredentialError as e:
+        raise ValueError(str(e)) from e
+    if brand:
+        products = [p for p in products
+                    if brand.lower() in (p.get("name") or "").lower()]
+    if limit > 0:
+        products = products[:limit]
+    out = core.wc_audit_products(products, brand_allow=cfg.get("wc_brand"))
+    out["status"] = status
+    return out
+
+
+@mcp.tool()
+def gsc_page_funnel(days: int = 28, site_url: str = "") -> dict:
+    """页面级漏斗（Google Search Console）：每页曝光/点击/CTR/排名 + Top 查询。
+
+    只读。days 为回看天数（GSC 有约 2–3 天数据延迟）；结果另存
+    data/gsc_page_funnel.xlsx。依赖 config.json 的 gsc_site_url /
+    gsc_credentials_path，本机访问 Google 需代理（config.proxy）。
+    """
+    cfg = _load_cfg()
+    site = (site_url or cfg.get("gsc_site_url") or "sc-domain:fitfeverwear.com").strip()
+    cred = cfg.get("gsc_credentials_path", "gsc_credentials.json")
+    if not Path(cred).exists():
+        raise ValueError(f"缺少 GSC 凭据文件：{cred}")
+    rows = core.get_page_funnel(
+        site, cred, core.proxy_from_config(cfg), days=int(days)
+    )
+    if not rows:
+        return {
+            "ok": True, "count": 0, "rows": [], "file": "",
+            "note": "该窗口无页面级数据；可加大 days 或确认站点是否已有展示。",
+        }
+    out = core.save_page_funnel(rows, days=int(days))
+    return {"ok": True, "count": len(rows), "rows": rows[:50],
+            "total_rows": len(rows), "file": str(out)}
+
+
+@mcp.tool()
+def gsc_check_index(url: str, site_url: str = "") -> dict:
+    """查一个 URL 在 Google 的收录状态（URL Inspection）。只读、单次调用。"""
+    cfg = _load_cfg()
+    site = (site_url or cfg.get("gsc_site_url") or "sc-domain:fitfeverwear.com").strip()
+    cred = cfg.get("gsc_credentials_path", "gsc_credentials.json")
+    if not Path(cred).exists():
+        raise ValueError(f"缺少 GSC 凭据文件：{cred}")
+    try:
+        return core.check_index(url, site, cred, proxies=core.proxy_from_config(cfg))
+    except Exception as e:
+        raise ValueError(core.friendly_error(e))
+
+
+@mcp.tool()
+def site_baseline(limit: int = 10) -> dict:
+    """对 data/published_urls.txt 里的页面批量跑确定性技术体检（不含 PSI）。
+
+    只读。limit>0 时只查前 N 条（全量 30+ 页约需 1–2 分钟）。
+    结果存 data/site_baseline_mcp.json。用途：改动前后对比快照。
+    """
+    urls_path = core.BASE_DIR / "data" / "published_urls.txt"
+    if not urls_path.exists():
+        raise ValueError("没有 data/published_urls.txt")
+    urls = [
+        line.strip() for line in urls_path.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    if limit > 0:
+        urls = urls[:limit]
+    cfg = _load_cfg()
+    proxies = core.proxy_from_config(cfg)
+    rows = []
+    for u in urls:
+        try:
+            r = core.tech_check(u, psi_api_key=None, proxies=proxies, check_links=False)
+            issues = r.get("html_issues") or {}
+            fetch_failed = any("页面抓取失败" in e for e in (r.get("errors") or []))
+            rows.append({
+                "url": u,
+                "schema_types": list((r.get("schema") or {}).get("types") or []),
+                "has_description": bool(((r.get("meta") or {}).get("description"))),
+                "placeholder_images": len(issues.get("placeholder_images") or []),
+                "mixed_content": len(issues.get("mixed_content") or []),
+                "broken_links": len(r.get("broken_links") or []),
+                "p0_count": (len(issues.get("placeholder_images") or [])
+                             + len(issues.get("mixed_content") or [])
+                             + len(r.get("broken_links") or [])
+                             + (1 if fetch_failed else 0)),
+            })
+        except Exception as e:
+            rows.append({"url": u, "p0_count": 1, "error": core.friendly_error(e)})
+    out = core.BASE_DIR / "data" / "site_baseline_mcp.json"
+    out.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {
+        "total": len(rows),
+        "p0": sum(x["p0_count"] for x in rows),
+        "no_desc": sum(1 for x in rows if not x["has_description"]),
+        "file": str(out),
+        "sample": rows[:5],
+    }
+
+
+def _find_serp_raw(data_dir, seed):
+    """按 seed 找 SERP 原始表（取最新一份）。"""
+    safe = "".join(c if c.isalnum() else "_" for c in (seed or "")).strip("_")
+    if not safe:
+        return None
+    hits = sorted(data_dir.glob(f"**/serp_raw_{safe}.xlsx"))
+    return hits[-1] if hits else None
+
+
+def _score_one(target, seed_label, out_name):
+    """单张评分：SERP 原始表 → 评分表 xlsx，返回摘要 dict。"""
+    safe = "".join(c if c.isalnum() else "_" for c in (seed_label or target.stem)).strip("_")
+    out = core.BASE_DIR / "data" / "pipeline" / f"{out_name}_{safe}_mcp.xlsx"
+    core.score_topics(str(target), str(out))
+    import pandas as pd
+    df = pd.read_excel(out)
+    return {"input": str(target), "output": str(out), "topics": len(df),
+            "columns": [str(c) for c in df.columns]}
+
+
+@mcp.tool()
+def topics_score(seed: str = "", input_file: str = "", seeds_file: str = "") -> dict:
+    """本地选题评分（8 维打分表）：SERP 原始表 → 带公式的评分表 xlsx。
+
+    seed 给定时找 data/**/serp_raw_<seed>.xlsx；否则用最新的 serp_raw_*.xlsx。
+    seeds_file 给定时批量处理（JSON 数组或 {"seeds":[...]}，元素含 seed 字段），
+    与 CLI `--seeds-file` 同源口径。输出到 data/pipeline/topics_scored_<seed>_mcp.xlsx
+    （不动流水线产物）。
+    """
+    data_dir = core.BASE_DIR / "data"
+    if seeds_file:
+        sp = Path(seeds_file)
+        if not sp.is_absolute():
+            sp = core.BASE_DIR / sp
+        if not sp.exists():
+            raise ValueError(f"找不到 seeds 文件：{seeds_file}")
+        payload = json.loads(sp.read_text(encoding="utf-8"))
+        entries = payload.get("seeds", []) if isinstance(payload, dict) else payload
+        if not isinstance(entries, list) or not entries:
+            raise ValueError("seeds 文件为空或格式不对（应为数组或 {'seeds':[...]}）")
+        outputs, missing = [], []
+        for item in entries:
+            s = (item.get("seed") if isinstance(item, dict) else str(item) or "").strip()
+            t = _find_serp_raw(data_dir, s)
+            if not t:
+                missing.append(s)
+                continue
+            outputs.append(_score_one(t, s, "topics_scored"))
+        return {"ok": True, "outputs": outputs, "total_topics": sum(o["topics"] for o in outputs),
+                "missing_seeds": missing}
+
+    target = None
+    if input_file:
+        target = Path(input_file)
+    elif seed:
+        target = _find_serp_raw(data_dir, seed)
+    else:
+        hits = sorted(data_dir.glob("**/serp_raw_*.xlsx"),
+                      key=lambda p: p.stat().st_mtime, reverse=True)
+        target = hits[0] if hits else None
+    if not target or not target.exists():
+        raise ValueError("找不到 SERP 原始表：先用 serper_collect 采集，或指定 input_file")
+    return _score_one(target, seed, "topics_scored")
+
+
+@mcp.tool()
+def wp_publish_draft(title: str, content_md: str, status: str = "draft",
+                     category_id: int = 0) -> dict:
+    """把文章发到 WordPress（默认 draft 草稿）。
+
+    ⚠ AI 生成内容必须人工核查后再转 publish：本工具不校验事实与红线，
+    调用方应明确指示「先建草稿、人工审阅后再公开」。status 传 "publish"
+    会直接公开，谨慎使用。发布成功后自动登记 published_urls.txt 并回写
+    评分表「已发布URL」列。需要 config.json 的 wp_url / wp_user / wp_app_password。
+    """
+    cfg = _load_cfg()
+    for k in ("wp_url", "wp_user", "wp_app_password"):
+        if not str(cfg.get(k) or "").strip():
+            raise ValueError(f"config.json 缺少 {k}")
+    result = core.publish_article(
+        title, content_md,
+        cfg["wp_url"], cfg["wp_user"], cfg["wp_app_password"],
+        status=status or "draft",
+        category_id=(int(category_id) if category_id else None),
+    )
+    # 正式发布后 best-effort 通知 GSC（探测 + 提交 sitemap），加速新页面被发现
+    sitemap = None
+    if (status or "").lower() == "publish":
+        try:
+            sitemap = core.submit_site_sitemap_to_gsc(
+                cfg.get("gsc_site_url", ""),
+                str(core.BASE_DIR / cfg.get("gsc_credentials_path", "gsc_credentials.json")),
+                wp_url=cfg.get("wp_url", ""),
+                proxies=core.proxy_from_config(cfg),
+            )
+        except Exception as e:
+            sitemap = {"status": "error", "reason": str(e)}
+    return {
+        "id": result.get("id"),
+        "link": result.get("link"),
+        "status": result.get("status"),
+        "title": result.get("title", {}).get("rendered") if isinstance(result.get("title"), dict) else result.get("title"),
+        "sitemap": sitemap,
     }
 
 

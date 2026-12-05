@@ -255,7 +255,7 @@ Never publish unchecked AI output.
 
 - Tool: `scripts/04_wp_publisher.py`（带 `--url` 自动生成 JSON-LD）
 - Status: `draft` first → `publish` after review
-- 发布时自动附加 Article / FAQPage / BreadcrumbList 结构化数据（⑥ 面板可预览）
+- 发布时自动附加 **FAQPage** 结构化数据（Rank Math 已输出 Article / BreadcrumbList / Organization，重复注入会被 RRT 报「Articles: 2 valid items」；⑥ 面板可预览，`--schema all` 可恢复旧行为）
 - Target: fitfeverwear.com（域名续费中、服务器待切换；就绪前一律先发 draft）
 - **站外投放链接一律带 UTM**：⑧ 面板或 `scripts/08_utm_tracker.py` 生成，别手敲。`utm_source/medium` 按渠道固定（`facebook`/`group`、`facebook`/`page`、`reddit`/`social`、`quora`/`social`）；`utm_campaign` 用选题 slug；同一条帖的不同位置用 `utm_content` 区分（`post` / `first-comment` / `answer`），否则看不出是正文还是首条评论带来的点击。
 - **自然搜索与站内互链不加 UTM**：给已经在 Google 排名的页面打 UTM，GA4 会把该渠道的流量从 Organic Search 拆成 Referral，等于自己把数据搞坏。
