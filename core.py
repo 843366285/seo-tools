@@ -85,7 +85,7 @@ PROVIDERS = {
         "name": "自定义",
         "base_url": "",
         "model": "",
-        "key": "deepseek_api_key",
+        "key": "custom_api_key",
         "doc": "",
     },
 }

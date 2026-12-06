@@ -300,7 +300,7 @@ Google API **不接受「邮箱 + 密码」直接认证**，工具链用两条�
 | `deepseek` | `https://api.deepseek.com` | `deepseek-flash`（可切 `deepseek-v4-pro`） | `deepseek_api_key` |
 | `u2-flash` | `https://maas-api.unisound.com/v1` | `u2-flash` | `u2_flash_api_key` |
 | `spark-x2.6` | `https://maas-api.cn-huabei-1.xf-yun.com/v2` | `spark-x2.6` | `spark_x26_api_key` |
-| `custom` | 手动填写 | 手动填写 | `deepseek_api_key` |
+| `custom` | 手动填写 | 手动填写 | `custom_api_key` |
 
 均为 OpenAI 兼容的 `/chat/completions` + Bearer 认证，所选服务商的 Key 互相独立保存，切换时无需重填。
 

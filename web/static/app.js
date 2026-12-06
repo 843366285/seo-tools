@@ -87,6 +87,7 @@ const CONFIG_MAP = {
   deepseek_api_key: "cfg-key-deepseek",
   u2_flash_api_key: "cfg-key-u2-flash",
   spark_x26_api_key: "cfg-key-spark-x2.6",
+  custom_api_key: "cfg-key-custom",
   deepseek_base_url: "cfg-ds-base",
   deepseek_model: "cfg-ds-model",
   wp_url: "cfg-wp-url",
@@ -103,7 +104,7 @@ const KEY_FIELD = {
   deepseek: "cfg-key-deepseek",
   "u2-flash": "cfg-key-u2-flash",
   "spark-x2.6": "cfg-key-spark-x2.6",
-  custom: "cfg-key-deepseek",
+  custom: "cfg-key-custom",
 };
 
 // 各服务商可选模型（后端下发，多于 2 个用快捷标签切换）
@@ -274,6 +275,7 @@ function collectConfigBody() {
     deepseek_api_key: $("cfg-key-deepseek").value.trim(),
     u2_flash_api_key: $("cfg-key-u2-flash").value.trim(),
     spark_x26_api_key: $("cfg-key-spark-x2.6").value.trim(),
+    custom_api_key: $("cfg-key-custom").value.trim(),
     deepseek_base_url: $("cfg-ds-base").value.trim(),
     deepseek_model: $("cfg-ds-model").value.trim(),
     wp_url: $("cfg-wp-url").value.trim(),

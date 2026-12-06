@@ -104,6 +104,7 @@ CONFIG_KEYS = [
     "deepseek_api_key",
     "u2_flash_api_key",
     "spark_x26_api_key",
+    "custom_api_key",
     "deepseek_base_url",
     "deepseek_model",
     "wp_url",
@@ -124,6 +125,7 @@ SECRET_KEYS = (
     "deepseek_api_key",
     "u2_flash_api_key",
     "spark_x26_api_key",
+    "custom_api_key",
     "wp_app_password",
     "psi_api_key",
     "wc_consumer_key",
@@ -141,10 +143,27 @@ def mask(secret):
     return s[:4] + "****" + s[-4:]
 
 
+def _static_version() -> str:
+    """静态资源版本戳 = 代码版本号 + app.js/style.css 的 mtime。
+
+    仅用 local_version 会在「改了源码但未提交」时不变，浏览器继续跑旧 JS
+    （曾导致配置页新加字段被旧脚本隐藏）。带上文件 mtime 后，改文件即换戳。
+    """
+    base = updater.local_version().get("short") or ""
+    stamps = []
+    static_dir = Path(app.static_folder)
+    for name in ("app.js", "style.css"):
+        try:
+            stamps.append(str(int((static_dir / name).stat().st_mtime)))
+        except OSError:
+            continue
+    return base + ("-" + "-".join(stamps) if stamps else "")
+
+
 @app.route("/")
 def index():
-    # v= 当前版本号：让静态资源带版本戳，热更新后浏览器/webview 不会继续用缓存的旧 JS
-    return render_template("index.html", v=updater.local_version().get("short") or "")
+    # v= 版本戳：让静态资源带版本戳，热更新后浏览器/webview 不会继续用缓存的旧 JS
+    return render_template("index.html", v=_static_version())
 
 
 @app.route("/api/config", methods=["GET"])

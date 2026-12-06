@@ -318,7 +318,8 @@ def _module_summary(cfg):
         mods.append("①")
     elif serp == "serper" and cfg.get("serper_api_key"):
         mods.append("①")
-    if cfg.get("deepseek_api_key") or cfg.get("u2_flash_api_key") or cfg.get("spark_x26_api_key"):
+    ai_keys = ("deepseek_api_key", "u2_flash_api_key", "spark_x26_api_key", "custom_api_key")
+    if any(cfg.get(k) for k in ai_keys):
         mods.append("③")
     if cfg.get("wp_user") and cfg.get("wp_app_password"):
         mods.append("④")
