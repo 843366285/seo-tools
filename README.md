@@ -368,7 +368,7 @@ Google API **不接受「邮箱 + 密码」直接认证**，工具链用两条�
 效果是实测的：同一个选题，改前写出「Most fabric mills won't dye less than 500–1,000 yards per color」，改后变成「Ask any factory for their dye-lot minimum before you compare unit prices」——行业数字没了，判断方法留下了；仍保留的 `200 yards` 被标为「假设语境」，人只需确认它不是我们的真实数字。
 
 
-**在线更新**：右上角「检查更新」会 `git fetch` 远端并对比版本。发现新提交时弹窗列出提交清单，点「立即更新」执行 `git merge --ff-only` 拉平代码，随后自动重启应用、页面自动刷新——不需要重新下载或重装。只做快进合并，本地有未推送提交或改动时会直接报错而不擅自处理；`config.json`、`data/`、凭据文件均在 `.gitignore` 中，更新不会覆盖配置与数据。重启由 `/api/health` 探针确认新进程接管（返回当前运行版本号）后再刷新页面；新进程拉起失败时旧进程会继续提供服务，不会出现「新的没起来、旧的也没了」的真空。`index.html` 引入的 `app.js` / `style.css` 会带上当前提交号（`?v=<commit>`），版本一变缓存即失效，热更新后不会继续读到旧的静态资源。
+**在线更新**：右上角「检查更新」会 `git fetch` 远端并对比版本。发现新提交时弹窗列出提交清单，点「立即更新」执行 `git merge --ff-only` 拉平代码，随后自动重启应用、页面自动刷新——不需要重新下载或重装。只做快进合并，本地有未推送提交或改动时会直接报错而不擅自处理；`config.json`、`data/`、凭据文件均在 `.gitignore` 中，更新不会覆盖配置与数据。**另有一层字节级更新保护**：合并前后对 `config.json`、GSC 凭据、`data/profiles/`（含 active.txt）、`data/published_urls.txt`、决策/采集登记等用户资产逐字节校验，一旦发现被合并改写或删除，自动从快照还原并在结果中标注（`config_guard.restored`）；正常更新时 `restored` 为空、配置零改动。重启由 `/api/health` 探针确认新进程接管（返回当前运行版本号）后再刷新页面；新进程拉起失败时旧进程会继续提供服务，不会出现「新的没起来、旧的也没了」的真空。`index.html` 引入的 `app.js` / `style.css` 会带上当前提交号（`?v=<commit>`），版本一变缓存即失效，热更新后不会继续读到旧的静态资源。
 
 **有更新自动亮灯**：页面加载时静默检测一次（`silentUpdateCheck`，不弹窗打扰），远端有新提交时「检查更新」按钮自动点亮为琥珀色 + 脉冲光晕，文案变为「发现 N 个新提交」；无更新或检测失败（网络/Git 不可用）时按钮保持原样，静默忽略。手动点击按钮仍走完整检测并弹出更新详情（提交清单 + 立即更新）。按钮状态由 `renderUpdateButton(d)` 统一渲染，自动检测与手动检测共用同一套状态逻辑，避免检测后按钮状态不一致。
 
@@ -423,6 +423,10 @@ F3/F4 卡在三项外部输入上（FB 凭据、站点统计、询盘口径）�
 - `G-` 开头的 GA4 测量 ID 必须区分大小写匹配，否则会命中 `g-content` / `g-taxable` 这类 CSS 类名。
 
 ## 更新记录
+
+### 2026-12-05 · 更新保护升级：配置字节级校验 + 自动还原（updater guard）
+
+**需求**：每次在线更新不能把已有工具的配置覆盖掉，否则使用的人要重新配置一遍。**实现**：`updater.py` 新增更新保护——合并前对受保护文件（`config.json`、`gsc_credentials.json`、`data/profiles/*.json` + `active.txt`、`data/published_urls.txt`、`data/setup_decisions.json`、`data/serp_seed_log.json`）做字节快照，`merge --ff-only` 后逐字节比对：被改写或删除的自动从快照写回，返回体新增 `config_guard: {protected, restored, missing}`；若有文件既被改又无法还原则附 `warning`。**验证**：函数级三场景（改写→还原、删除→还原、无改动→不动）全过；控制流模拟「合并冲掉 config.json」→ 更新完成且配置自动还原、`restored=["config.json"]`。此前提：`.gitignore` 已排除这些路径、启动器不复制文件、ff-only 合并不触碰未跟踪/忽略文件，本次是在约定之上再加一道硬防线，防未来忽略规则被破坏时配置被冲。
 
 ### 2026-12-03 · 修复「待接入项」自动弹窗顶掉向导等正在填写的弹窗
 

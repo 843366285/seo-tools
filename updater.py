@@ -4,6 +4,7 @@
 设计约束：
 - 只 fetch + 快进合并（--ff-only），绝不 reset / rebase，避免吞掉本地改动；
 - config.json、data/、凭据文件均在 .gitignore 中，拉取不会覆盖用户数据；
+- 合并前后对受保护文件做字节级校验，被改写/删除时自动从快照还原；
 - 更新成功后由新进程接管、旧进程退出，实现「不重新下载、不重装」。
 """
 import os
@@ -154,6 +155,65 @@ def check_update():
     }
 
 
+# ---------- 更新保护：用户配置/凭据绝不被在线更新覆盖 ----------
+# 原则：「检查更新」只动代码；这些路径是用户资产，任何情况下不允许被合并改写。
+# 虽然 .gitignore 已排除它们，仍做合并前后字节级校验与还原，防未来规则被破坏。
+GUARD_EXACT = (
+    "config.json",            # 当前客户配置（密钥、站点、AI provider…）
+    "gsc_credentials.json",   # GSC OAuth 凭据
+    "data/published_urls.txt",  # 已发布 URL 登记
+    "data/setup_decisions.json",  # 待接入项决策登记
+    "data/serp_seed_log.json",    # SERP 增量采集记录
+)
+
+
+def _guard_files():
+    """当前存在的受保护文件列表。"""
+    out = []
+    for rel in GUARD_EXACT:
+        p = BASE_DIR / rel
+        if p.is_file():
+            out.append(p)
+    prof = BASE_DIR / "data" / "profiles"
+    if prof.is_dir():
+        out.extend(sorted(prof.glob("*.json")))
+        act = prof / "active.txt"
+        if act.is_file():
+            out.append(act)
+    return out
+
+
+def _guard_snapshot():
+    """读取受保护文件的字节快照 {相对路径: bytes}。"""
+    snap = {}
+    for p in _guard_files():
+        try:
+            snap[p.relative_to(BASE_DIR).as_posix()] = p.read_bytes()
+        except OSError:
+            continue
+    return snap
+
+
+def _guard_verify(snap):
+    """合并后逐字节比对；被改写的从快照还原。返回 (restored, missing)。"""
+    restored, missing = [], []
+    for rel, data in snap.items():
+        p = BASE_DIR / rel
+        try:
+            changed = p.read_bytes() != data
+        except OSError:
+            changed = True  # 文件被合并删除了，同样需要还原
+        if not changed:
+            continue
+        try:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(data)
+            restored.append(rel)
+        except OSError:
+            missing.append(rel)
+    return restored, missing
+
+
 def apply_update():
     """快进合并远端最新代码，返回新版本信息（不负责重启）。"""
     if not is_git_repo():
@@ -169,12 +229,20 @@ def apply_update():
         return {"ok": False, "error": "已经是最新版本，无需更新。"}
 
     pulled = _count(f"HEAD..{_upstream()}")
+    guard_snap = _guard_snapshot()
     # 只允许快进：本地若有未推送提交或改动，直接报错，不擅自合并
     mcode, mout = _git(["merge", "--ff-only", _upstream()], timeout=MERGE_TIMEOUT)
+    restored, missing = _guard_verify(guard_snap)
+    guard_info = {"protected": len(guard_snap), "restored": restored, "missing": missing}
     if mcode != 0:
         return {"ok": False,
-                "error": f"无法直接更新（本地有未推送的提交或改动）：{mout}"}
-    return {"ok": True, "pulled": pulled, "updated_to": local_version()}
+                "error": f"无法直接更新（本地有未推送的提交或改动）：{mout}",
+                "config_guard": guard_info}
+    result = {"ok": True, "pulled": pulled, "updated_to": local_version(),
+              "config_guard": guard_info}
+    if missing:
+        result["warning"] = f"以下配置文件在更新中丢失且未能还原：{', '.join(missing)}"
+    return result
 
 
 def restart(delay=3):
