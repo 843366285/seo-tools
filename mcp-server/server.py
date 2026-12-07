@@ -19,6 +19,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import core  # noqa: E402
+import ai_suggest  # noqa: E402
 
 from mcp.server.fastmcp import FastMCP  # noqa: E402
 
@@ -469,6 +470,79 @@ def wp_publish_draft(title: str, content_md: str, status: str = "draft",
         "status": result.get("status"),
         "title": result.get("title", {}).get("rendered") if isinstance(result.get("title"), dict) else result.get("title"),
         "sitemap": sitemap,
+    }
+
+
+@mcp.tool()
+def ai_alt_suggest(limit: int = 0, all_weak: bool = False) -> dict:
+    """扫描 WooCommerce 产品图 alt，AI 起草英文替代文本（只出建议，不写回）。
+
+    默认只补「缺失」；all_weak=True 时连过短/文件名式/泛词 alt 一起改。
+    结果存草稿 data/ai_suggest/alt_*.json，需人工核对后由桌面/Web 端执行写回。
+    需要 config.json 的 wc_consumer_key/secret 与 ai_provider 的 API Key。
+    """
+    cfg = _load_cfg()
+    payload = ai_suggest.run_alt(
+        cfg, only_missing=not all_weak, limit=int(limit),
+        proxies=core.proxy_from_config(cfg))
+    path = ai_suggest.save_draft("alt", payload)
+    return {
+        "draft": str(path),
+        "stats": payload["stats"],
+        "items": payload["items"][:15],
+        "errors": payload["errors"][:5],
+        "note": "仅为建议稿；写回媒体库 alt 请人工核对后通过桌面端或 "
+                "scripts/14_ai_suggest.py alt --apply 执行。",
+    }
+
+
+@mcp.tool()
+def ai_meta_suggest(types: str = "post,page,product", limit: int = 0,
+                    no_html: bool = False) -> dict:
+    """扫描 WordPress 条目的 Rank Math description，AI 起草 ≤155 字符描述（只出建议）。
+
+    types 逗号分隔：post,page,product。现有 description 取线上渲染值（Google 实际看到的），
+    所以默认会逐页抓 HTML；no_html=True 只看 REST 元数据（更快但可能漏判）。
+    结果存草稿 data/ai_suggest/meta_*.json。
+    """
+    cfg = _load_cfg()
+    tlist = tuple(t.strip() for t in types.split(",") if t.strip())
+    payload = ai_suggest.run_meta(
+        cfg, types=tlist, limit=int(limit), check_html=not no_html,
+        proxies=core.proxy_from_config(cfg))
+    path = ai_suggest.save_draft("meta", payload)
+    return {
+        "draft": str(path),
+        "stats": payload["stats"],
+        "items": payload["items"][:15],
+        "errors": payload["errors"][:5],
+        "note": "仅为建议稿；写回走 Rank Math 专用端点，需人工核对后执行 --apply。",
+    }
+
+
+@mcp.tool()
+def ai_content_inventory(urls_file: str = "data/published_urls.txt",
+                         limit: int = 0) -> dict:
+    """已发布页内容盘点（只读）：标题/H1/描述/字数/Schema + GSC 漏斗 + AI 主题聚类。
+
+    输出主题簇与合并候选，供判断哪些老页面该重写/合并/删除。无写回动作。
+    """
+    cfg = _load_cfg()
+    p = Path(urls_file)
+    if not p.is_absolute():
+        p = core.BASE_DIR / p
+    urls = [l.strip() for l in p.read_text(encoding="utf-8").splitlines()
+            if l.strip() and not l.strip().startswith("#")]
+    payload = ai_suggest.run_inventory(
+        cfg, urls, limit=int(limit), proxies=core.proxy_from_config(cfg))
+    path = ai_suggest.save_draft("inventory", payload)
+    return {
+        "draft": str(path),
+        "stats": payload["stats"],
+        "clusters": payload["clusters"][:20],
+        "merge_candidates": payload["merge_candidates"][:10],
+        "heuristic_dupes": payload["heuristic_dupes"][:10],
+        "errors": payload["errors"][:5],
     }
 
 

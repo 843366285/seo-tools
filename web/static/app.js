@@ -1418,6 +1418,107 @@ $("btn-wc-audit").addEventListener("click", async () => {
     btn.textContent = "开始审计";
   }
 });
+// ---------- ⑭ AI 建议（只出建议稿，不写回） ----------
+async function runAiSuggest(btnId, url, body, resultId, render) {
+  const btn = $(btnId);
+  const result = $(resultId);
+  btn.disabled = true;
+  const origin = btn.textContent;
+  btn.textContent = "运行中…（AI 调用较慢）";
+  result.innerHTML = "";
+  try {
+    const data = await post(url, body);
+    result.innerHTML = render(data);
+  } catch (e) {
+    result.innerHTML = `<p class="msg-err">✗ ${escapeHtml(e.message)}</p>`;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = origin;
+  }
+}
+
+$("btn-ai-alt").addEventListener("click", () =>
+  runAiSuggest(
+    "btn-ai-alt",
+    "/api/ai-alt-suggest",
+    {
+      status: $("ai-alt-status").value,
+      limit: parseInt($("ai-alt-limit").value || "0", 10) || 0,
+      all_weak: $("ai-alt-all").checked,
+    },
+    "ai-alt-result",
+    (data) => {
+      const s = data.stats || {};
+      let html = `<h3>汇总</h3><p style="font-size:13px">产品 ${s.products} · 图片 ${s.images} · 待补 ${s.issues} · 已起草 ${s.suggestions} · 出错 ${s.errors}</p>`;
+      if (!s.suggestions) {
+        html += `<p class="msg-ok">✓ 当前没有需要补的 alt；草稿已存 ${escapeHtml(data.draft)}</p>`;
+        return html;
+      }
+      html += `<table class="mini"><thead><tr><th>产品</th><th>图片 id</th><th>原因</th><th>原 alt</th><th>建议 alt</th></tr></thead><tbody>`;
+      for (const it of data.items || []) {
+        html += `<tr><td>${escapeHtml(it.product_name || "")}</td><td>${escapeHtml(String(it.image_id))}</td><td>${escapeHtml(it.reason)}</td><td>${escapeHtml((it.current_alt || "").slice(0, 60))}</td><td>${escapeHtml(it.suggested_alt)}</td></tr>`;
+      }
+      html += `</tbody></table><p style="font-size:13px">草稿：${escapeHtml(data.draft)}（核对后用 CLI <code>--apply</code> 写回）</p>`;
+      return html;
+    }
+  )
+);
+
+$("btn-ai-meta").addEventListener("click", () =>
+  runAiSuggest(
+    "btn-ai-meta",
+    "/api/ai-meta-suggest",
+    {
+      types: $("ai-meta-types").value.trim(),
+      limit: parseInt($("ai-meta-limit").value || "0", 10) || 0,
+      no_html: $("ai-meta-nohtml").checked,
+    },
+    "ai-meta-result",
+    (data) => {
+      const s = data.stats || {};
+      let html = `<h3>汇总</h3><p style="font-size:13px">扫描 ${s.scanned} · 候选 ${s.candidates} · 已起草 ${s.suggested} · 出错 ${s.errors}</p>`;
+      html += `<table class="mini"><thead><tr><th>类型</th><th>URL</th><th>原因</th><th>现描述</th><th>建议描述</th></tr></thead><tbody>`;
+      for (const it of data.items || []) {
+        const cur = (it.current_description || "").replace(/\n/g, " ");
+        html += `<tr><td>${escapeHtml(it.type)}</td><td>${escapeHtml(it.url)}</td><td>${escapeHtml(it.reason)}</td><td>${escapeHtml(cur.slice(0, 80))}</td><td>${escapeHtml(it.suggested_description)}</td></tr>`;
+      }
+      html += `</tbody></table><p style="font-size:13px">草稿：${escapeHtml(data.draft)}（核对后用 CLI <code>--apply</code> 写回）</p>`;
+      return html;
+    }
+  )
+);
+
+$("btn-ai-inv").addEventListener("click", () =>
+  runAiSuggest(
+    "btn-ai-inv",
+    "/api/ai-content-inventory",
+    {
+      urls_file: $("ai-inv-file").value.trim(),
+      limit: parseInt($("ai-inv-limit").value || "0", 10) || 0,
+    },
+    "ai-inv-result",
+    (data) => {
+      const s = data.stats || {};
+      let html = `<h3>汇总</h3><p style="font-size:13px">URL ${s.urls} · 抓取成功 ${s.ok} · 失败 ${s.failed} · 主题簇 ${s.clusters} · 合并候选 ${s.merge_candidates} · 近重复 ${s.heuristic_dupes}</p>`;
+      if (data.clusters && data.clusters.length) {
+        html += `<h3>主题簇</h3><table class="mini"><thead><tr><th>主题</th><th>页面数</th><th>代表页</th></tr></thead><tbody>`;
+        for (const c of data.clusters) {
+          html += `<tr><td>${escapeHtml(c.topic || "")}</td><td>${(c.urls || []).length}</td><td>${escapeHtml(c.primary || "")}</td></tr>`;
+        }
+        html += `</tbody></table>`;
+      }
+      if (data.merge_candidates && data.merge_candidates.length) {
+        html += `<h3>合并候选（保守）</h3><table class="mini"><thead><tr><th>合并掉</th><th>并入</th><th>理由</th></tr></thead><tbody>`;
+        for (const m of data.merge_candidates) {
+          html += `<tr><td>${escapeHtml(m.keep || "")}</td><td>${escapeHtml(m.merge_into || "")}</td><td>${escapeHtml(m.reason || "")}</td></tr>`;
+        }
+        html += `</tbody></table>`;
+      }
+      html += `<p style="font-size:13px">草稿：${escapeHtml(data.draft)}</p>`;
+      return html;
+    }
+  )
+);
 // ---------- ⑦ 文件 ----------
 async function loadFiles() {
   const box = $("files-result");

@@ -15,8 +15,11 @@
 | `site_baseline(limit)` | 对 `published_urls.txt` 批量技术体检快照（不含 PSI） | 否 |
 | `topics_score(seed/input_file/seeds_file)` | 本地选题评分：SERP 原始表 → 带公式评分表；`seeds_file` 支持多 seed 批量（与 CLI `--seeds-file` 同源） | 否 |
 | `wp_publish_draft(title, content_md, status="draft")` | 发 WordPress（默认草稿；⚠ AI 内容需人工核查再公开）；正式发布时自动登记 + 回写评分表 + best-effort 提交 sitemap 到 GSC | 否 |
+| `ai_alt_suggest(limit, all_weak)` | 扫 WC 产品图 alt，AI 起草英文替代文本，存草稿（只读） | AI 调用（仅对待补项） |
+| `ai_meta_suggest(types, limit, no_html)` | 扫 WP 条目 Rank Math description，AI 起草 ≤155 字符描述，存草稿（只读） | AI 调用（仅对候选） |
+| `ai_content_inventory(urls_file, limit)` | 已发布页盘点：标题/H1/描述/字数/Schema + GSC 漏斗 + AI 主题聚类与合并候选（只读） | AI 调用（分批） |
 
-后五个工具（2026-12-05 新增）把 GSC / 基线 / 评分 / 发布接进了 MCP；只读类均可直接调用，
+后五个工具（2026-12-05 新增）把 GSC / 基线 / 评分 / 发布接进了 MCP；AI 建议三件套（2026-12-06 新增）把「审计 → AI 修复稿」接进来，但**只出建议、不能写回**——写回（媒体库 alt / Rank Math description）统一走桌面或 CLI 的 `--apply`，且必须先人工核对草稿。只读类均可直接调用；
 `wp_publish_draft` 默认建草稿，传 `status:"publish"` 会直接公开，调用方应先让人工核查内容。**草稿不登记 published_urls.txt**（对外不可抓取，登记只会让收录检查误报）；转 publish 后自动补登，或由流水线 sitemap 同步兜底。
 
 `mode` 三档：`plain`（1 条）/ `standard`（5 条）/ `deep`（9 条，需竞品域名）。
@@ -51,20 +54,21 @@ python -m venv .venv
 
 ## 接入 Claude Code
 
-命令行添加：
+命令行添加（路径换成本机 clone 位置）：
 
 ```bash
 claude mcp add fitfeverwear-serper -- D:/fitfeverwear-seo-tool/.venv/Scripts/python.exe D:/fitfeverwear-seo-tool/mcp-server/server.py
 ```
 
-或写进项目根目录的 `.mcp.json`：
+或写进项目根目录的 `.mcp.json`——**直接复制仓库根 [`mcp.client.example.json`](../mcp.client.example.json)**，
+把两处 `<你的项目路径>` 换成本机实际路径即可：
 
 ```json
 {
   "mcpServers": {
     "fitfeverwear-serper": {
-      "command": "D:/fitfeverwear-seo-tool/.venv/Scripts/python.exe",
-      "args": ["D:/fitfeverwear-seo-tool/mcp-server/server.py"]
+      "command": "<你的项目路径>/.venv/Scripts/python.exe",
+      "args": ["<你的项目路径>/mcp-server/server.py"]
     }
   }
 }
@@ -72,7 +76,7 @@ claude mcp add fitfeverwear-serper -- D:/fitfeverwear-seo-tool/.venv/Scripts/pyt
 
 ## 接入 Codex CLI
 
-编辑 `~/.codex/config.toml`（Windows 是 `C:\Users\<你>\.codex\config.toml`）：
+编辑 `~/.codex/config.toml`（Windows 是 `C:\Users\<你>\.codex\config.toml`，路径换成本机 clone 位置）：
 
 ```toml
 [mcp_servers.fitfeverwear-serper]

@@ -1,0 +1,9 @@
+{
+  "_comment": "MCP 接入模板（stdio MCP 客户端通用：Claude Code / Codex CLI 语义相同，路径写法按客户端要求）。用法：复制为项目根目录的 .mcp.json，把两处 <你的项目路径> 替换为本机 clone 的实际路径（如 C:/dev/fitfeverwear-seo-tool，正斜杠即可），然后重启客户端。前置：已建 venv 并安装 requirements.txt；config.json 需自备（见 config.example.json）。",
+  "mcpServers": {
+    "fitfeverwear-serper": {
+      "command": "<你的项目路径>/.venv/Scripts/python.exe",
+      "args": ["<你的项目路径>/mcp-server/server.py"]
+    }
+  }
+}
