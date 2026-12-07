@@ -387,6 +387,7 @@ table.mini code {
   background: #f1f5f9; padding: 2px 6px; border-radius: 4px;
   font-size: 12px; white-space: nowrap;
 }
+button.mini-btn { padding: 2px 8px; font-size: 12px; }
 
 /* 弹窗提示 */
 .modal-mask {
@@ -606,3 +607,45 @@ button.danger:hover { background: var(--err); color: #fff; }
 .bk-restore { margin-left: auto; }
 .bk-dl { color: var(--accent); text-decoration: none; }
 #modal-body.scroll { max-height: 55vh; overflow-y: auto; }
+
+/* ⑭ AI 建议：草稿应用区（逐条核对 + 一键写回） */
+.draft-box { margin-top: 14px; border-top: 1px dashed var(--border); padding-top: 10px; }
+.draft-head { display: flex; gap: 10px; align-items: center; }
+.draft-head .muted { font-size: 12px; color: var(--ink2); flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+table.draft { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 8px; }
+table.draft th { background: #f6f7f9; color: var(--ink2); font-weight: 600; }
+table.draft th, table.draft td { border-bottom: 1px solid var(--border); padding: 5px 8px; text-align: left; vertical-align: top; }
+table.draft td.after { color: #0a7d33; }
+table.draft td.before { color: var(--ink2); word-break: break-all; }
+.draft-idx { color: var(--ink2); font-size: 12px; }
+.badge { display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 12px; }
+.badge-ok { background: #e6f6ec; color: #0a7d33; }
+.badge-warn { background: #fff4e0; color: #b26a00; }
+.badge-bad { background: #fdecea; color: #c0392b; }
+.draft-empty { font-size: 13px; color: var(--ink2); padding: 8px 0; }
+
+/* 示例模式横幅 */
+.demo-banner {
+  background: #fff7e6; color: #7a4a00; padding: 8px 16px;
+  font-size: 13px; display: flex; align-items: center; gap: 10px;
+  border-bottom: 1px solid #f0d9a8;
+}
+.demo-banner button {
+  margin-left: auto; background: #fff; border: 1px solid #d9a94f;
+  color: #7a4a00; border-radius: 5px; padding: 3px 10px; cursor: pointer;
+}
+.demo-banner button:hover { background: #ffe9bf; }
+
+/* 总览：复盘提示列表 */
+.tip-list { margin: 6px 0; padding-left: 22px; }
+.tip-list li { margin: 6px 0; line-height: 1.5; }
+.tip-list .goto-tab { margin-left: 6px; }
+
+/* ---------- 帮助中心 ---------- */
+.help-doc { padding: 10px 0; border-bottom: 1px dashed #ddd; }
+.help-doc:last-of-type { border-bottom: none; }
+.log-box {
+  max-height: 320px; overflow: auto; background: #1e1e1e; color: #d4d4d4;
+  font-size: 12px; line-height: 1.5; padding: 10px; border-radius: 6px;
+  white-space: pre-wrap; word-break: break-all; margin-top: 8px;
+}

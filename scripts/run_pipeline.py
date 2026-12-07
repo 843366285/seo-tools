@@ -266,8 +266,9 @@ def run_gsc_check(urls, output_dir):
 
     cfg = load_config()
     creds_path = PROJECT_ROOT / cfg.get("gsc_credentials_path", "gsc_credentials.json")
-    if not creds_path.exists():
-        return {"status": "error", "reason": f"缺少 GSC 凭据文件：{creds_path}"}
+    if not core.gsc_creds_available(str(creds_path)):
+        return {"status": "error",
+                "reason": "缺少 GSC 凭据（OAuth token 或服务账号文件均不存在）"}
 
     site_url = cfg.get("gsc_site_url", "sc-domain:fitfeverwear.com")
     proxies = core.proxy_from_config(cfg)
@@ -340,8 +341,9 @@ def run_sitemap_submit(output_dir):
     cfg = load_config()
     site_url = cfg.get("gsc_site_url", "")
     creds_path = PROJECT_ROOT / cfg.get("gsc_credentials_path", "gsc_credentials.json")
-    if not creds_path.exists():
-        return {"status": "error", "reason": f"缺少 GSC 凭据文件：{creds_path}"}
+    if not core.gsc_creds_available(str(creds_path)):
+        return {"status": "error",
+                "reason": "缺少 GSC 凭据（OAuth token 或服务账号文件均不存在）"}
     proxies = core.proxy_from_config(cfg)
 
     feedpath = core.discover_sitemaps(cfg.get("wp_url", ""), proxies)
@@ -369,8 +371,9 @@ def run_backfill(output_dir):
     cfg = load_config()
     site_url = cfg.get("gsc_site_url", "")
     creds_path = PROJECT_ROOT / cfg.get("gsc_credentials_path", "gsc_credentials.json")
-    if not creds_path.exists():
-        return {"status": "error", "reason": f"缺少 GSC 凭据文件：{creds_path}"}
+    if not core.gsc_creds_available(str(creds_path)):
+        return {"status": "error",
+                "reason": "缺少 GSC 凭据（OAuth token 或服务账号文件均不存在）"}
 
     # 候选评分表（排除备份/回填输出/MCP 派生）
     candidates = sorted(

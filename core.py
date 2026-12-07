@@ -6,7 +6,7 @@ import html
 import json
 import re
 import time
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
@@ -2485,6 +2485,19 @@ def _oauth_token_exists():
     return OAUTH_TOKEN_DEFAULT.exists()
 
 
+def gsc_creds_available(credentials_path=None):
+    """GSC 凭据是否可用：本地 OAuth token 或（给定的）服务账号文件任一存在。
+
+    统一各入口的存在性判断——只用浏览器授权（无 SA JSON）的客户也必须放行，
+    否则「发布后自动提交 sitemap」「流水线 ⑤」会被误判为缺凭据而中断。
+    """
+    if _oauth_token_exists():
+        return True
+    if credentials_path and Path(credentials_path).exists():
+        return True
+    return False
+
+
 def _gsc_session(credentials_path, proxies=None, use_oauth=True):
     """构造 Search Console 调用用的凭据 + requests session。
 
@@ -2636,8 +2649,10 @@ def submit_site_sitemap_to_gsc(site_url, credentials_path, wp_url=None, proxies=
     """
     if not site_url:
         return {"status": "error", "reason": "config 缺少 gsc_site_url"}
-    if not Path(credentials_path).exists():
-        return {"status": "error", "reason": f"缺少 GSC 凭据文件：{credentials_path}"}
+    if not gsc_creds_available(credentials_path):
+        return {"status": "error",
+                "reason": "缺少 GSC 凭据：既没有 OAuth token"
+                          "（data/google-oauth-token.json）也没有服务账号文件"}
     try:
         feedpath = discover_sitemaps(wp_url or "", proxies)
         if not feedpath:
@@ -2986,6 +3001,85 @@ def _verdict_label(status):
     return "未知"
 
 
+# ---------- 更新队列（旧文更新闭环） ----------
+
+def update_queue_path():
+    return BASE_DIR / "data" / "update_queue.json"
+
+
+def load_update_queue():
+    """读取旧文更新队列（data/update_queue.json）。"""
+    try:
+        data = json.loads(update_queue_path().read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except (OSError, json.JSONDecodeError):
+        return []
+
+
+def add_to_update_queue(items):
+    """把页面加入更新队列（按 url 去重；已在队则合并 reason）。
+
+    items: [{"url": ..., "reason": ...}]；返回 {"added", "total"}。
+    用途：⑨ inventory 合并候选 / ⑤+ 备注诊断的下一步动作，统一落到这里。
+    """
+    queue = load_update_queue()
+    by_url = {str(x.get("url")): x for x in queue if x.get("url")}
+    now = datetime.now().strftime("%Y-%m-%d %H:%M")
+    added = 0
+    for it in items or []:
+        url = str((it or {}).get("url") or "").strip()
+        reason = str((it or {}).get("reason") or "").strip()[:200]
+        if not url:
+            continue
+        if url in by_url:
+            prev = str(by_url[url].get("reason") or "")
+            if reason and reason not in prev:
+                by_url[url]["reason"] = (prev + "；" + reason).strip("；")
+            by_url[url]["updated"] = now
+        else:
+            by_url[url] = {"url": url, "reason": reason, "added": now,
+                           "updated": now, "done": False}
+            added += 1
+    out = update_queue_path()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(list(by_url.values()), ensure_ascii=False, indent=2),
+                   encoding="utf-8")
+    return {"added": added, "total": len(by_url)}
+
+
+def mark_queue_done(urls):
+    """标记队列中若干 URL 已完成（更新后调用）。"""
+    targets = set(str(u) for u in (urls or []) if u)
+    queue = load_update_queue()
+    done = 0
+    for x in queue:
+        if x.get("url") in targets and not x.get("done"):
+            x["done"] = True
+            x["done_at"] = datetime.now().strftime("%Y-%m-%d %H:%M")
+            done += 1
+    out = update_queue_path()
+    out.write_text(json.dumps(queue, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {"done": done, "total": len(queue)}
+
+
+def _performance_tip(position, impressions, clicks):
+    """效果数据 → 一句话行动提示（只读信号，不参与评分公式）。
+
+    目的：让⑤+ 回填的效果数据反哺选题决策——SEO 在评分表备注列直接看到
+    「该重写 / 可延展 / 需补深度」的下一步动作，而不只是数字。
+    """
+    if impressions <= 0:
+        return ""
+    ctr = clicks / impressions * 100
+    if clicks >= 30:
+        return f"历史表现良好（{impressions}展/{clicks}点，CTR {ctr:.2f}%），可做主题延展"
+    if impressions >= 500 and ctr < 1:
+        return f"高曝光低点击（CTR {ctr:.2f}%），建议重写标题/meta 或换切入角度"
+    if position > 20 and impressions >= 500:
+        return f"有展示但排名靠后（{position}），可补内容深度/内链"
+    return ""
+
+
 def backfill_tracking(scored_path, analytics, index_status=None, output_path=None):
     """把效果数据回填到评分表 M–R 列（已发布URL/收录?/排名/展示次数/点击次数）。
 
@@ -3017,9 +3111,17 @@ def backfill_tracking(scored_path, analytics, index_status=None, output_path=Non
         if idx is not None:
             df.at[i, "收录?"] = _verdict_label(idx)
         if stat is not None:
-            df.at[i, "排名"] = round(stat.get("position", 0), 1)
-            df.at[i, "展示次数"] = int(stat.get("impressions", 0))
-            df.at[i, "点击次数"] = int(stat.get("clicks", 0))
+            pos = round(float(stat.get("position", 0) or 0), 1)
+            imp = int(stat.get("impressions", 0) or 0)
+            clk = int(stat.get("clicks", 0) or 0)
+            df.at[i, "排名"] = pos
+            df.at[i, "展示次数"] = imp
+            df.at[i, "点击次数"] = clk
+            tip = _performance_tip(pos, imp, clk)
+            if tip and "备注" in df.columns:
+                prev = df.at[i, "备注"]
+                base = "" if (prev is None or str(prev) == "nan") else str(prev).strip()
+                df.at[i, "备注"] = f"{base}；{tip}" if base else tip
         updated += 1
     out = Path(output_path) if output_path else scored_path
     df.to_excel(out, index=False)

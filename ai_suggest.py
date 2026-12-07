@@ -244,8 +244,10 @@ def suggest_alt_for_product(cfg, product_rows, sleep=0.3):
 
 
 def run_alt(cfg, status="publish", only_missing=True, limit=0, sleep=0.3,
-            proxies=None):
+            proxies=None, on_progress=None):
     """全量扫描 → 按产品分组生成 alt 建议。返回草稿 payload（不落盘）。"""
+    if on_progress:
+        on_progress(5, "抓取产品图…")
     rows = collect_product_images(cfg, status=status, proxies=proxies)
     if limit > 0:
         # limit 作用于产品数：先截产品再展开，避免只截图片
@@ -259,7 +261,11 @@ def run_alt(cfg, status="publish", only_missing=True, limit=0, sleep=0.3,
         by_product.setdefault(r["product_id"], []).append(r)
 
     suggestions, errors = {}, []
-    for pid, group in by_product.items():
+    _groups = list(by_product.items())
+    for gi, (pid, group) in enumerate(_groups):
+        if on_progress and len(_groups) > 1:
+            on_progress(20 + int((gi / len(_groups)) * 70),
+                       f"AI 起草 alt：{gi + 1}/{len(_groups)} 个产品")
         try:
             got = suggest_alt_for_product(cfg, group, sleep=sleep)
         except Exception as e:
@@ -402,8 +408,10 @@ def meta_issue(item, html_description=None):
 
 
 def run_meta(cfg, types=("post", "page", "product"), limit=0, sleep=0.3,
-             check_html=True, proxies=None):
+             check_html=True, proxies=None, on_progress=None):
     """扫描 WP 条目 → 对缺/短的 description 逐条让 AI 起草。返回草稿 payload。"""
+    if on_progress:
+        on_progress(5, "扫描 WP 条目…")
     items, errors = collect_wp_items(cfg, types=list(types), proxies=proxies)
     if limit > 0:
         items = items[:limit]
@@ -423,7 +431,11 @@ def run_meta(cfg, types=("post", "page", "product"), limit=0, sleep=0.3,
             candidates.append((it, reason, desc))
 
     out_items = []
-    for it, reason, cur_desc in candidates:
+    _cands = list(candidates)
+    for ci, (it, reason, cur_desc) in enumerate(_cands):
+        if on_progress and len(_cands) > 1:
+            on_progress(20 + int((ci / len(_cands)) * 70),
+                       f"AI 起草 meta：{ci + 1}/{len(_cands)} 条")
         prompt_ctx = [
             f"URL: {it['url']}",
             f"Type: {it['type']}",

@@ -23,27 +23,55 @@
     </button>
     <span id="config-status" class="status"><span class="dot"></span>检查配置中…</span>
     <button id="btn-check-update" class="btn-ghost" type="button">检查更新</button>
+    <button id="btn-help" class="btn-ghost" type="button" title="操作手册、运行日志与看门狗指引">❓ 帮助中心</button>
   </div>
 </header>
 
+<div id="demo-banner" class="demo-banner" hidden>
+  🎮 <b>示例模式已开启</b>：采集/生成/AI 建议将使用预置数据；写回、发布类操作已停用。
+  <button id="btn-demo-off" type="button">退出示例模式</button>
+</div>
+
 <nav class="tabs">
-  <button class="tab active" data-tab="collect">① 数据采集</button>
+  <button class="tab active" data-tab="dash">📊 总览</button>
+  <button class="tab" data-tab="collect">① 数据采集</button>
   <button class="tab" data-tab="scoring">② 选题评分</button>
   <button class="tab" data-tab="generate">③ 文章生成</button>
   <button class="tab" data-tab="publish">④ 发布 WordPress</button>
   <button class="tab" data-tab="index">⑤ 收录检查</button>
   <button class="tab" data-tab="quality">⑥ 质量与技术检查</button>
-  <button class="tab" data-tab="ai">⑭ AI 建议</button>
-  <button class="tab" data-tab="placements">⑧ 渠道投放</button>
   <button class="tab" data-tab="files">⑦ 文件</button>
+  <button class="tab" data-tab="placements">⑧ 渠道投放</button>
+  <button class="tab" data-tab="ai">⑨ AI 建议</button>
   <button class="tab" data-tab="config">⚙ 配置</button>
 </nav>
 </div>
 
 <main class="panels">
 
+  <!-- 📊 总览驾驶舱 -->
+  <section id="tab-dash" class="panel active">
+    <div class="card">
+      <h2>环境就绪度</h2>
+      <p class="hint">通道未就绪时，下一步建议会直接指向对应配置项；接入进度（Facebook / Analytics / 询盘）见「⚙ 配置」页。</p>
+      <div id="dash-channels"></div>
+    </div>
+    <div class="card">
+      <h2>下一步建议</h2>
+      <div id="dash-actions"></div>
+    </div>
+    <div class="card">
+      <h2>最近产出</h2>
+      <div id="dash-artifacts"></div>
+    </div>
+    <div class="card">
+      <h2>复盘提示（来自最近流水线报告）</h2>
+      <div id="dash-tips"></div>
+    </div>
+  </section>
+
   <!-- ① 数据采集 -->
-  <section id="tab-collect" class="panel active">
+  <section id="tab-collect" class="panel">
     <div class="card">
     <h2>① 数据采集 <span class="tag" id="serp-tag">Google SERP</span></h2>
     <p class="hint">输入种子关键词，按检索模式展开成 Google 检索式（dorks），抓取自然结果 + People Also Ask，导出 Excel。<b>一条检索式 = 一次搜索调用</b>（消耗所选数据源额度）。</p>
@@ -105,6 +133,9 @@
         <span id="scoring-file" class="filelink"></span>
       </div>
       <div id="scoring-result" class="result"></div>
+      <h3>已评分选题 <span class="tag" id="scored-file-tag">未找到评分表</span></h3>
+      <p class="hint">打开 Excel 填完 8 个维度后回到本页即可看到重算得分；点某行「填入③」把选题/关键词/渠道带进生成面板，不必手抄。</p>
+      <div id="scored-table-box"><p class="hint">暂无评分表，或尚未填写任何维度分。</p></div>
       <h3>评分维度（权重）</h3>
       <table class="mini">
         <tr><td>受众相关</td><td>20%</td><td>目标受众是否关心</td></tr>
@@ -124,7 +155,8 @@
   <section id="tab-generate" class="panel">
     <div class="card">
       <h2>③ 文章生成 <span class="tag">AI 模型</span></h2>
-      <p class="hint">输入选题和目标关键词，AI 按所选渠道的文体生成英文草稿：Google 出长文，Facebook / Reddit / Quora 出短帖或回答。生成后请务必人工核查事实与数据。</p>
+      <p class="hint">输入选题和目标关键词，AI 按所选渠道的文体生成英文草稿：Google 出长文，Facebook / Reddit / Quora 出短帖或回答。生成后请务必人工核查事实与数据。也可以直接在「② 选题评分」页点「填入③」自动带入选题/关键词/渠道。</p>
+      <p id="gen-fill-hint" class="msg-ok" hidden></p>
       <div id="skill-status" class="skill-status"><span class="dot"></span>标准加载中…</div>
       <label>发布渠道
         <select id="gen-channel">
@@ -261,11 +293,11 @@ How do I know if swimwear is chlorine resistant?"></textarea></label>
     </div>
   </section>
 
-  <!-- ⑭ AI 建议（默认只出建议稿；写回须人工核对后走 CLI --apply） -->
+  <!-- ⑨ AI 建议（默认只出建议稿；写回须人工核对后在面板确认执行） -->
   <section id="tab-ai" class="panel">
     <div class="card">
       <h2>图片 alt 建议 <span class="tag">WC 产品图 · 只读</span></h2>
-      <p class="hint">扫描已发布产品图，缺 alt / alt 过弱时由 AI 起草英文替代文本。草稿落 <code>data/ai_suggest/</code>，<strong>本面板不写回</strong>；核对后由 CLI <code>--apply</code> 执行。</p>
+      <p class="hint">扫描已发布产品图，缺 alt / alt 过弱时由 AI 起草英文替代文本。草稿落 <code>data/ai_suggest/</code>；在下方「草稿应用」区逐条核对后点击写回（也可用 CLI <code>--apply</code>）。</p>
       <div class="row">
         <label>状态
           <select id="ai-alt-status">
@@ -278,11 +310,19 @@ How do I know if swimwear is chlorine resistant?"></textarea></label>
         <button id="btn-ai-alt" class="primary">扫描并起草</button>
       </div>
       <div id="ai-alt-result" class="result"></div>
+      <div class="draft-box">
+        <div class="draft-head">
+          <button id="btn-ai-alt-load" type="button">载入最近草稿</button>
+          <span class="muted" id="ai-alt-draft-info">尚未载入草稿</span>
+          <button id="btn-ai-alt-apply" type="button" class="primary" disabled>应用选中到 WordPress</button>
+        </div>
+        <div id="ai-alt-draft-table"></div>
+      </div>
     </div>
 
     <div class="card">
       <h2>meta description 建议 <span class="tag">Rank Math · 只读</span></h2>
-      <p class="hint">现有描述取<strong>线上渲染值</strong>（REST 不暴露 Rank Math 字段）；对缺失 / 过短 / 超长的条目起草 ≤155 字符描述。写回走 Rank Math 专用端点，同样只在 CLI <code>--apply</code> 执行。</p>
+      <p class="hint">现有描述取<strong>线上渲染值</strong>（REST 不暴露 Rank Math 字段）；对缺失 / 过短 / 超长的条目起草 ≤155 字符描述。写回走 Rank Math 专用端点，在下方「草稿应用」区逐条核对后点击写回（也可用 CLI <code>--apply</code>）。</p>
       <div class="row">
         <label>类型<input id="ai-meta-types" value="post,page,product" style="width:160px"></label>
         <label>上限（条数）<input id="ai-meta-limit" type="number" min="0" value="0" style="width:80px"></label>
@@ -290,6 +330,14 @@ How do I know if swimwear is chlorine resistant?"></textarea></label>
         <button id="btn-ai-meta" class="primary">扫描并起草</button>
       </div>
       <div id="ai-meta-result" class="result"></div>
+      <div class="draft-box">
+        <div class="draft-head">
+          <button id="btn-ai-meta-load" type="button">载入最近草稿</button>
+          <span class="muted" id="ai-meta-draft-info">尚未载入草稿</span>
+          <button id="btn-ai-meta-apply" type="button" class="primary" disabled>应用选中到 WordPress</button>
+        </div>
+        <div id="ai-meta-draft-table"></div>
+      </div>
     </div>
 
     <div class="card">
@@ -454,6 +502,12 @@ How do I know if swimwear is chlorine resistant?"></textarea></label>
           <button id="btn-test-gsc" type="button">测试连接</button>
           <span id="gsc-test-status" class="test-status"></span>
         </div>
+        <h3 style="font-size:14px;margin-top:10px">浏览器授权（推荐，免手工凭据）</h3>
+        <p class="hint">把 Google Cloud 下载的 OAuth 客户端 JSON 放到 <code>data/google-oauth-client.json</code>（类型选「桌面应用」），点下方按钮后在新窗口登录 Google 并允许，token 自动保存到 <code>data/google-oauth-token.json</code>，GSC 调用会优先用它。也可用 CLI <code>scripts\google_oauth_setup.py</code> 完成同样的事。</p>
+        <div class="row">
+          <button id="btn-gsc-oauth" type="button">🌐 浏览器授权</button>
+          <span id="gsc-oauth-status" class="test-status"></span>
+        </div>
         <p class="hint use-hint">此配置主要用于「⑤ 收录检查」</p>
       </div>
 
@@ -470,6 +524,7 @@ How do I know if swimwear is chlorine resistant?"></textarea></label>
 
       <div class="row">
         <button id="btn-save-config" class="primary">保存配置</button>
+        <button id="btn-demo" type="button" title="免密钥体验：用预置数据跑通各面板（写站点操作会被停用）">🎮 进入示例模式</button>
         <span id="config-msg"></span>
       </div>
     </div>

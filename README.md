@@ -463,11 +463,34 @@ F3/F4 卡在三项外部输入上（FB 凭据、站点统计、询盘口径）�
 
 ## 更新记录
 
+### 2026-12-07 · 产品化审计 + P0 稳定性修复（OAuth 端口 / 看门狗双实例 / 凭据回落 / 敏感字段脱敏）
+
+**背景**：以高级产品 + 高级开发 + 高级 SEO 三视角做全量审计（报告见 `docs/产品化审计-2026-12-07.md`），并落地其中 4 项 P0 修复：
+
+1. **GSC OAuth 回调端口动态化**：`redirect_uri` 由固定 5000 改为按 `request.host_url` 构造（`_gsc_redirect_uri()`）。桌面版 5000 被占时自动顺延（如 5001），此前授权回跳必败；Google 对 installed（桌面）客户端的 loopback 重定向允许端口可变，故无需 Console 逐端口注册。实测非默认端口启动后授权 URL 的 `redirect_uri` 正确跟随。
+2. **端口登记机制，消除看门狗双实例**：新增 `runtime_paths.write_port_state/read_port_state/clear_port_state/pid_alive`（状态文件 `data/runtime/port.json`）；`app.py` 支持 `--port` 并在启动时登记，`desktop.py` 顺延时登记真实端口，`watchdog.py` 目标端口解析顺序为 `--port > 登记(PID 存活) > 5000`，拉起时带 `--port`。修复了「桌面版顺延 5001 + watchdog 死盯 5000 → 反复拉起第二个实例同写 data/」的组合缺陷；`pid_alive` 在 Windows 用 OpenProcess/GetExitCodeProcess 实现（`os.kill(pid,0)` 语义不可靠）。
+3. **GSC 凭据可用性统一**：新增 `core.gsc_creds_available()`（OAuth token 或 SA 文件任一存在即放行），替换 `submit_site_sitemap_to_gsc` / `run_pipeline`（⑤、⑤+ sitemap、⑤+ 回填三处）/ `05_gsc_checker` / MCP `gsc_page_funnel`/`gsc_check_index` 里「只认 SA 文件」的判断——只用浏览器授权的客户不再被误判缺凭据。
+4. **敏感字段脱敏扩充**：`SECRET_KEYS` 增加 `gcp_sa_credentials`、`wc_consumer_key_rw`、`wc_consumer_secret_rw`；`/api/profiles/export?mask=1` 支持脱敏导出。
+5. **自动化周报修复**：automation「SEO 流水线周报」的 prompt/projectPath 从已删除的 `D:\VibeCoding\HUDAN\...` 改为当前项目路径（经 `paw automation update`），并新增「读取 data/update_queue.json 输出待办」步骤。
+
+同批完成原审计 P1 项：
+
+6. **exe 随包手册/版本（v1.1.0 已实际打包验证）**：打包 spec 的 datas 增加 `docs/*.docx`（exe 内「帮助中心」可下载手册）与 `build_info.json`（version/commit/built，`updater.local_version()` 在非 git 环境读取，健康检查 API 显示 v1.1.0）；窗口标题与启动脚本去掉「试运行」。打包过程修掉两个真实缺陷：① spec 里 `Path(__file__)` 在 PyInstaller 执行 spec 时未定义 → 改用注入的 `SPECPATH`；② `updater.local_version()` 误用不存在的 `runtime_paths.RESOURCE_DIR` 属性（被 except 吞掉、版本恒空）→ 改 `runtime_paths.resource_dir()`。构建命令 `.venv\Scripts\python.exe -m PyInstaller fitfeverwear-seo-tool.spec --noconfirm`，产物约 63MB；干净目录实测 `/api/health` 返回 v1.1.0、`/api/download?name=docs/…手册.docx` 200、窗口正常打开。
+7. **启动脚本提示**：未找到妙手运行时 Python 时提示「将使用系统 Python 自动装依赖；对外分发建议用打包 exe」。
+8. **冒烟测试**：新增 [tests/smoke.py](tests/smoke.py)（标准库 unittest，7 用例），打包前 `python tests/smoke.py`；实测 7/7 通过。
+9. **配置模板对齐**：[config.example.json](config.example.json) 补齐实际使用的字段（wp_author_url / wp_publisher_logo / google_oauth_* / ga4_* / fb_* / wc_*_rw / demo_mode）。
+10. **SEO 效果反哺**：⑤+ 回填时把效果诊断写入评分表「备注」列（`core._performance_tip`：表现良好 / 高曝光低点击 / 排名靠后三档，不参与评分公式）；新增**旧文更新队列**（`data/update_queue.json` + `/api/update-queue` + 面板⑨盘点结果「＋更新队列」按钮 + 周报告知），打通「效果数据 → 更新待办」闭环。
+11. **GSC OAuth Web 授权终验 + PKCE 修复**：浏览器授权回跳成功但回调报 `invalid_grant: Missing code verifier`——`Flow.authorization_url()` 自动带了 `code_challenge`，回调端却另起 Flow 实例且没回传 verifier。修法：start 显式生成 PKCE verifier/challenge（S256，按 state 暂存内存，无需 secret_key），callback `fetch_token(code=code, code_verifier=...)`；同时把 scopes 由仅 `webmasters` 补齐为 `webmasters/indexing/analytics.readonly`（否则请求收录 / GA4 报表会 403）。真实账户走完整浏览器授权成功，token 三项 scope 齐全并带 refresh_token，GSC URL Inspection 复测首页 `Submitted and indexed`。
+
+**验证**：compileall 全过；doctor 全绿（FB 预期 WARN）；5099 非默认端口起服 → `/api/health` 200、OAuth `redirect_uri` 跟随 5099、`/api/config` 高敏字段全部 `****`；watchdog `--once` 读登记端口判定健康；`find_free_port` 在 5000 占用时返回 5001；`gsc_creds_available` 双向用例通过；更新队列 API 全链路（入队/去重合并/完成标记）实测；OAuth 浏览器授权全流程实测成功（PKCE 修复后）；smoke 7/7。测试实例与临时文件已清理，未触碰既有 5000 服务。
+
 ### 2026-12-06 · ⑭ AI 建议层：alt / meta description / 老内容盘点（只出建议，不自动写回）
 
 **来源**：Screaming Frog《How to Crawl with ChatGPT》——把「审计」与「AI 判断」合成一个动作；本工具此前只报告问题（缺 alt、描述过短），本次补上 AI 修复稿层。**实现**：新增 `ai_suggest.py` + CLI `scripts/14_ai_suggest.py`，三个子命令：`alt`（WC 产品图按产品分组起草英文 alt）、`meta`（WP posts/pages/products 缺/短 Rank Math description 起草 ≤155 字符）、`inventory`（已发布页标题/H1/描述/字数/Schema + GSC 漏斗 + AI 主题聚类与合并候选）。草稿统一落 `data/ai_suggest/`，默认干跑；写回必须显式 `--apply`（alt 走 `POST /wp/v2/media/{id}`；description 走 Rank Math 专用端点 `POST /rankmath/v1/updateMeta`）。**关键发现**：本站 `/wp-json/wp/v2/*` 的 `meta` 只暴露 footnotes，`rank_math_*` 未注册进 REST，所以「读」必须以线上渲染的 `<meta name=description>` 为准、「写」必须走 Rank Math 自己的端点——照抄通用 REST meta 写法会静默无效。另外原文在目标站浏览器里 `fetch` OpenAI 会被站点 CSP 拦截，本工具服务端直连无此问题。**MCP/API**：`server.py` 增 `ai_alt_suggest` / `ai_meta_suggest` / `ai_content_inventory`（只读）；`app.py` 增对应三个 POST 接口。**实测**：全站 54 张产品图 alt 已齐（0 待补）；54 个内容条目中 27 条 description 候选（多为产品页超长）；55 个已发布 URL 全部抓取成功，得 14 个主题簇与 2 组保守合并候选。**边界**：AI 不做视觉理解，alt 仅基于产品名/颜色/类目等文本上下文，涉及图片实拍的细节仍需人工确认。
 
 **同日续（写回实测 + 前端）**：单条探针验证了 `rankmath/v1/updateMeta` 可写——AISEOTools 自己发布的文章写入→回读→复原全部成功；但**管理员所有的页面/产品一律 403**（空参数只报 400 校验，说明卡点是对象归属权限）。另外直改 postmeta 不触发 LiteSpeed 清缓存，写后线上 HTML 会滞后，工具复核已改用带 `?ai_verify=` 的 URL。据此：`apply_meta` 增加权限错误分类与缓存感知回读；Web 端新增「⑭ AI 建议」面板（alt / meta / inventory 三张只读卡）；CLI 增加 `export --kind meta|alt` 导 Markdown+CSV 供人工批量粘贴。批量回填需先提升 AISEOTools 权限或换管理员凭据。
+
+**2026-12-07 续（面板内草稿应用）**：⑭ 面板新增「草稿应用」区，写回不再必须开 CLI——扫描后（或点「载入最近草稿」）表格列出每条 before→after、默认全选，运营逐条核对后点「应用选中到 WordPress」，弹确认框（类型+条数+不可撤销提示）确认后逐条写回并展示结果徽章（✅ 回读一致 / ⚠️ 待缓存刷新复核 / ❌ 失败原因）；后端新增 `GET /api/ai-draft?kind=alt|meta` 与 `POST /api/ai-apply {kind, indices}`（按草稿数组下标过滤，底层仍走 `ai_suggest.apply_alt/apply_meta`）。MCP 三个 ai_* 工具保持只读，不暴露写回。实测：失败路径（无效媒体 ID）与成功统计路径均通过。
 
 **2026-12-07 回填完成**：后续排查发现 403 的真凶是 `updateMeta` 的 `objectType` 白名单只认 `post|term|user`（页面/产品传自己类型必被拒，与账户权限无关），改为统一按 `post` 提交后，用管理员应用密码（`data/wp-admin-app.txt`，CLI `--admin`）把 **27 条 meta description 全部写入，0 失败**；其中 26 条经线上渲染值复核一致（checkout 页因 WooCommerce 空车重定向无法在线复核）。随后手动清空 LSCache，线上生效。复核逻辑同时修正为 HTML 实体反转义 + `?ai_verify=` 绕缓存。
 

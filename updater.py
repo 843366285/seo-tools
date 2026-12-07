@@ -7,6 +7,7 @@
 - 合并前后对受保护文件做字节级校验，被改写/删除时自动从快照还原；
 - 更新成功后由新进程接管、旧进程退出，实现「不重新下载、不重装」。
 """
+import json
 import os
 import subprocess
 import sys
@@ -63,9 +64,22 @@ def is_git_repo():
 
 
 def local_version():
-    """当前版本信息（git 不可用时返回占位值）。"""
+    """当前版本信息（git 不可用时读随包 build_info.json，仍失败才返回占位值）。"""
     code, out = _git(["rev-parse", "HEAD"])
     if code != 0:
+        info = None
+        try:
+            info = json.loads((runtime_paths.resource_dir() / "build_info.json")
+                              .read_text(encoding="utf-8"))
+        except Exception:
+            info = None
+        if info:
+            short = (info.get("commit") or "")[:8]
+            return {"commit": info.get("commit", ""), "short": short,
+                    "date": info.get("built", ""),
+                    "subject": "v" + str(info.get("version", "")),
+                    "branch": BRANCH, "dirty": False,
+                    "version": info.get("version", "")}
         return {"commit": "", "short": "", "date": "", "subject": "",
                 "branch": BRANCH, "dirty": False}
     _, short = _git(["rev-parse", "--short", "HEAD"])

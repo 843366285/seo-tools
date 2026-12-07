@@ -31,8 +31,8 @@ def check_index(url, cfg):
     creds_path = (
         Path(__file__).parent.parent / cfg.get("gsc_credentials_path", "gsc_credentials.json")
     )
-    if not creds_path.exists():
-        sys.exit(f"缺少 GSC 凭据文件：{creds_path}")
+    if not core.gsc_creds_available(str(creds_path)):
+        sys.exit("缺少 GSC 凭据（OAuth token 或服务账号文件均不存在）")
 
     return core.check_index(
         url,
