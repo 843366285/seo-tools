@@ -33,6 +33,7 @@
   <button class="tab" data-tab="publish">④ 发布 WordPress</button>
   <button class="tab" data-tab="index">⑤ 收录检查</button>
   <button class="tab" data-tab="quality">⑥ 质量与技术检查</button>
+  <button class="tab" data-tab="ai">⑭ AI 建议</button>
   <button class="tab" data-tab="placements">⑧ 渠道投放</button>
   <button class="tab" data-tab="files">⑦ 文件</button>
   <button class="tab" data-tab="config">⚙ 配置</button>
@@ -257,6 +258,49 @@ How do I know if swimwear is chlorine resistant?"></textarea></label>
         <button id="btn-wc-audit" class="primary">开始审计</button>
       </div>
       <div id="wca-result" class="result"></div>
+    </div>
+  </section>
+
+  <!-- ⑭ AI 建议（默认只出建议稿；写回须人工核对后走 CLI --apply） -->
+  <section id="tab-ai" class="panel">
+    <div class="card">
+      <h2>图片 alt 建议 <span class="tag">WC 产品图 · 只读</span></h2>
+      <p class="hint">扫描已发布产品图，缺 alt / alt 过弱时由 AI 起草英文替代文本。草稿落 <code>data/ai_suggest/</code>，<strong>本面板不写回</strong>；核对后由 CLI <code>--apply</code> 执行。</p>
+      <div class="row">
+        <label>状态
+          <select id="ai-alt-status">
+            <option value="publish" selected>已发布 publish</option>
+            <option value="any">全部 any</option>
+          </select>
+        </label>
+        <label>上限（产品数）<input id="ai-alt-limit" type="number" min="0" value="0" style="width:80px"></label>
+        <label class="chk-ai"><input type="checkbox" id="ai-alt-all"> 连弱 alt 一起改</label>
+        <button id="btn-ai-alt" class="primary">扫描并起草</button>
+      </div>
+      <div id="ai-alt-result" class="result"></div>
+    </div>
+
+    <div class="card">
+      <h2>meta description 建议 <span class="tag">Rank Math · 只读</span></h2>
+      <p class="hint">现有描述取<strong>线上渲染值</strong>（REST 不暴露 Rank Math 字段）；对缺失 / 过短 / 超长的条目起草 ≤155 字符描述。写回走 Rank Math 专用端点，同样只在 CLI <code>--apply</code> 执行。</p>
+      <div class="row">
+        <label>类型<input id="ai-meta-types" value="post,page,product" style="width:160px"></label>
+        <label>上限（条数）<input id="ai-meta-limit" type="number" min="0" value="0" style="width:80px"></label>
+        <label class="chk-ai"><input type="checkbox" id="ai-meta-nohtml"> 不抓线上 HTML（更快但可能漏判）</label>
+        <button id="btn-ai-meta" class="primary">扫描并起草</button>
+      </div>
+      <div id="ai-meta-result" class="result"></div>
+    </div>
+
+    <div class="card">
+      <h2>老内容盘点 <span class="tag">主题聚类 · 只读</span></h2>
+      <p class="hint">逐页采集标题 / H1 / 描述 / 字数 / Schema，叠加 GSC 页面漏斗，交给 AI 分主题簇并给保守的合并候选。没有任何写回动作。</p>
+      <div class="row">
+        <label class="grow">URL 清单文件<input id="ai-inv-file" value="data/published_urls.txt"></label>
+        <label>上限<input id="ai-inv-limit" type="number" min="0" value="0" style="width:80px"></label>
+        <button id="btn-ai-inv" class="primary">开始盘点</button>
+      </div>
+      <div id="ai-inv-result" class="result"></div>
     </div>
   </section>
 

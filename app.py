@@ -15,6 +15,7 @@ from flask import Flask, jsonify, render_template, request, send_from_directory
 sys.path.insert(0, str(Path(__file__).parent))
 import config_store  # noqa: E402
 import core  # noqa: E402
+import ai_suggest  # noqa: E402
 import runtime_paths  # noqa: E402
 import updater  # noqa: E402
 
@@ -1020,6 +1021,74 @@ def tech_check():
             sa_credentials=cfg.get("gcp_sa_credentials") or None,
         )
         return jsonify({"ok": True, "result": result})
+    except Exception as e:
+        return jsonify({"error": core.friendly_error(e)}), 500
+
+
+@app.route("/api/ai-alt-suggest", methods=["POST"])
+def ai_alt_suggest_api():
+    """产品图 alt 的 AI 建议稿（只出建议，不写回）。
+
+    入参：limit（产品数，0=全部）、all_weak（true=连弱 alt 一起改）、status。
+    """
+    cfg = load_config()
+    data = request.get_json(force=True, silent=True) or {}
+    try:
+        payload = ai_suggest.run_alt(
+            cfg,
+            status=data.get("status", "publish"),
+            only_missing=not bool(data.get("all_weak")),
+            limit=int(data.get("limit") or 0),
+            proxies=core.proxy_from_config(cfg))
+        path = ai_suggest.save_draft("alt", payload)
+        return jsonify({"ok": True, "draft": str(path), "stats": payload["stats"],
+                        "items": payload["items"], "errors": payload["errors"]})
+    except Exception as e:
+        return jsonify({"error": core.friendly_error(e)}), 500
+
+
+@app.route("/api/ai-meta-suggest", methods=["POST"])
+def ai_meta_suggest_api():
+    """meta description 的 AI 建议稿（只出建议，不写回）。
+
+    入参：types（post,page,product）、limit、no_html（true=不抓线上 HTML 兜底）。
+    """
+    cfg = load_config()
+    data = request.get_json(force=True, silent=True) or {}
+    types = tuple(t.strip() for t in str(data.get("types") or
+                                          "post,page,product").split(",") if t.strip())
+    try:
+        payload = ai_suggest.run_meta(
+            cfg, types=types, limit=int(data.get("limit") or 0),
+            check_html=not bool(data.get("no_html")),
+            proxies=core.proxy_from_config(cfg))
+        path = ai_suggest.save_draft("meta", payload)
+        return jsonify({"ok": True, "draft": str(path), "stats": payload["stats"],
+                        "items": payload["items"], "errors": payload["errors"]})
+    except Exception as e:
+        return jsonify({"error": core.friendly_error(e)}), 500
+
+
+@app.route("/api/ai-content-inventory", methods=["POST"])
+def ai_content_inventory_api():
+    """内容盘点（只读）：主题聚类 + 合并候选 + GSC 漏斗。"""
+    cfg = load_config()
+    data = request.get_json(force=True, silent=True) or {}
+    urls_file = Path(str(data.get("urls_file") or "data/published_urls.txt"))
+    if not urls_file.is_absolute():
+        urls_file = BASE_DIR / urls_file
+    try:
+        urls = [l.strip() for l in urls_file.read_text(encoding="utf-8").splitlines()
+                if l.strip() and not l.strip().startswith("#")]
+        payload = ai_suggest.run_inventory(
+            cfg, urls, limit=int(data.get("limit") or 0),
+            proxies=core.proxy_from_config(cfg))
+        path = ai_suggest.save_draft("inventory", payload)
+        return jsonify({"ok": True, "draft": str(path), "stats": payload["stats"],
+                        "clusters": payload["clusters"],
+                        "merge_candidates": payload["merge_candidates"],
+                        "heuristic_dupes": payload["heuristic_dupes"],
+                        "errors": payload["errors"]})
     except Exception as e:
         return jsonify({"error": core.friendly_error(e)}), 500
 

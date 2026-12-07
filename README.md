@@ -125,13 +125,43 @@ python scripts/07_tech_check.py --urls-file data/pages.txt --sitemaps
 # ⑩ WooCommerce 产品审计（P0-5/7/8；需先填 wc_consumer_key / wc_consumer_secret）
 python scripts/10_wc_product_audit.py
 python scripts/10_wc_product_audit.py --status publish --brand fitfever,fitfeverwear
+
+# ⑭ AI 建议层（Screaming Frog「边爬边问 ChatGPT」思路落地；默认只出建议稿，不写回）
+python scripts/14_ai_suggest.py alt                  # 产品图缺 alt → AI 起草英文 alt
+python scripts/14_ai_suggest.py meta --types post,page,product   # 缺 description → AI 起草 ≤155 字符
+python scripts/14_ai_suggest.py inventory            # 老内容盘点：主题聚类 + 合并候选（只读）
+# 人工核对草稿（data/ai_suggest/*.json）后才写回：
+python scripts/14_ai_suggest.py alt --apply --draft data/ai_suggest/alt_20261206_1638.json
+python scripts/14_ai_suggest.py meta --apply          # 走 Rank Math 专用端点 rankmath/v1/updateMeta
 ```
 
-### 方式三：MCP（让 Claude Code / Codex 直接查 SERP）
+### 方式三：MCP（让 Claude Code / Codex / 妙手等 agent 直接调用工具）
 
-一次性查询没必要开工具——把 ① 的采集能力包成 MCP 工具挂给 agent 就行。
-三个工具：`serper_dorks`（展开检索式，不耗额度）、`serper_search`（查一次 SERP）、
-`serper_collect`（批量采集，可写 Excel）。逻辑复用 `core.py`，与桌面工具同一套。
+一次性查询没必要开工具——把采集与审计能力包成 MCP 工具挂给 agent 就行。
+入口是 `mcp-server/server.py`：它**不是独立命令行程序**，而是标准 stdio MCP 服务，
+由客户端用「解释器 + 脚本路径」拉起，经 stdin/stdout 走 JSON-RPC。
+
+工具清单（参数细节见 [mcp-server/README.md](mcp-server/README.md)）：
+采集类 `serper_dorks` / `serper_search` / `serper_collect`（逻辑复用 `core.py`，与桌面工具同一套）；
+GSC / 基线 / 评分 / 发布类 `gsc_page_funnel` / `gsc_check_index` / `site_baseline` / `topics_score` / `wp_publish_draft`；
+AI 建议类（⑭，均只读出建议稿）`ai_alt_suggest` / `ai_meta_suggest` / `ai_content_inventory`。
+
+**接入（团队成员同法）**：仓库根有模板 [`mcp.client.example.json`](mcp.client.example.json)，
+复制成项目根 `.mcp.json`，把两处 `<你的项目路径>` 换成本机 clone 的实际路径即可
+（解释器固定用项目内 venv，不依赖全局 Python）：
+
+```json
+{
+  "mcpServers": {
+    "fitfeverwear-serper": {
+      "command": "<你的项目路径>/.venv/Scripts/python.exe",
+      "args": ["<你的项目路径>/mcp-server/server.py"]
+    }
+  }
+}
+```
+
+或用命令添加（路径同样换成本机的）：
 
 ```bash
 # Claude Code（用项目内 venv 的解释器）
@@ -142,6 +172,10 @@ claude mcp add fitfeverwear-serper -- D:/fitfeverwear-seo-tool/.venv/Scripts/pyt
 # command = "D:/fitfeverwear-seo-tool/.venv/Scripts/python.exe"
 # args = ["D:/fitfeverwear-seo-tool/mcp-server/server.py"]
 ```
+
+注意：`config.json` 与 `data/` 不入库，新人需自己复制 `config.example.json` 填 Key
+（或设环境变量 `SERPER_API_KEY`）；配好 Serper 类工具即可用，GSC / WP 类还需各自凭据。
+改完重启客户端，用 `claude mcp list` / `codex mcp list` 验证。
 
 详见 [mcp-server/README.md](mcp-server/README.md)。
 
@@ -195,10 +229,12 @@ fitfeverwear-seo-tool/
 ├── requirements.txt               # Python 依赖
 ├── .venv/                         # 项目虚拟环境（MCP 服务固定用它，不入库）
 ├── config.example.json            # 配置模板（复制为 config.json 填密钥）
+├── mcp.client.example.json        # MCP 客户端接入模板（复制为 .mcp.json，把占位路径换成本机 clone 位置）
 ├── config_store.py                # 客户档案库：多客户配置读写 / 激活切换 / 导入导出
 ├── app.py                         # Flask 后端 + Web UI（桌面应用）
 ├── desktop.py                     # pywebview 桌面启动器
 ├── core.py                        # 核心逻辑（共用）
+├── ai_suggest.py                  # ⑭ AI 建议层（alt / meta / 内容盘点，只出建议不写回）
 ├── start.bat                      # 一键启动（浏览器版）
 ├── start-desktop.bat              # 一键启动（桌面窗口版）
 ├── web/
@@ -215,10 +251,12 @@ fitfeverwear-seo-tool/
 │   ├── 08_utm_tracker.py          # 站外投放 UTM 链接生成 + 台账登记
 │   ├── 09_fb_publish.py           # FB 发帖（默认干跑，--publish 才发）
 │   ├── 10_wc_product_audit.py     # WooCommerce 产品审计（P0-5/7/8，需 WC REST key）
+│   ├── 14_ai_suggest.py           # ⑭ AI 建议层 CLI（alt / meta / inventory；--apply 才写回）
 │   ├── google_oauth_setup.py      # Google 账户 OAuth 授权（个人账号通道，一次性）
 │   └── run_pipeline.py            # 自动化流水线（①②⑤ 定时任务）
-├── mcp-server/                    # MCP 服务：把 ① 采集能力暴露给 Claude Code / Codex
+├── mcp-server/                    # MCP 服务：把采集 + AI 建议能力暴露给 Claude Code / Codex
 │   ├── server.py                  #   serper_dorks / serper_search / serper_collect
+│   │                              #   + ai_alt_suggest / ai_meta_suggest / ai_content_inventory（只读）
 │   ├── smoke_test.py              #   不耗额度的握手冒烟测试
 │   └── README.md                  #   客户端接入配置
 ├── templates/
@@ -229,6 +267,7 @@ fitfeverwear-seo-tool/
     ├── backups/profiles/          # 自动备份：<name>-时间戳.json（每次保存/重命名前留旧内容，每档最多 20 份）
     ├── pipeline_seeds.json        # 自动化种子词配置
     ├── published_urls.txt         # 已发布 URL 列表（GSC 检查用）
+    ├── ai_suggest/                # ⑭ AI 建议稿：alt_*.json / meta_*.json / inventory_*.json（人工核对后 --apply）
     └── pipeline/YYYY-MM-DD/       # 每次流水线运行输出
 ```
 
@@ -423,6 +462,14 @@ F3/F4 卡在三项外部输入上（FB 凭据、站点统计、询盘口径）�
 - `G-` 开头的 GA4 测量 ID 必须区分大小写匹配，否则会命中 `g-content` / `g-taxable` 这类 CSS 类名。
 
 ## 更新记录
+
+### 2026-12-06 · ⑭ AI 建议层：alt / meta description / 老内容盘点（只出建议，不自动写回）
+
+**来源**：Screaming Frog《How to Crawl with ChatGPT》——把「审计」与「AI 判断」合成一个动作；本工具此前只报告问题（缺 alt、描述过短），本次补上 AI 修复稿层。**实现**：新增 `ai_suggest.py` + CLI `scripts/14_ai_suggest.py`，三个子命令：`alt`（WC 产品图按产品分组起草英文 alt）、`meta`（WP posts/pages/products 缺/短 Rank Math description 起草 ≤155 字符）、`inventory`（已发布页标题/H1/描述/字数/Schema + GSC 漏斗 + AI 主题聚类与合并候选）。草稿统一落 `data/ai_suggest/`，默认干跑；写回必须显式 `--apply`（alt 走 `POST /wp/v2/media/{id}`；description 走 Rank Math 专用端点 `POST /rankmath/v1/updateMeta`）。**关键发现**：本站 `/wp-json/wp/v2/*` 的 `meta` 只暴露 footnotes，`rank_math_*` 未注册进 REST，所以「读」必须以线上渲染的 `<meta name=description>` 为准、「写」必须走 Rank Math 自己的端点——照抄通用 REST meta 写法会静默无效。另外原文在目标站浏览器里 `fetch` OpenAI 会被站点 CSP 拦截，本工具服务端直连无此问题。**MCP/API**：`server.py` 增 `ai_alt_suggest` / `ai_meta_suggest` / `ai_content_inventory`（只读）；`app.py` 增对应三个 POST 接口。**实测**：全站 54 张产品图 alt 已齐（0 待补）；54 个内容条目中 27 条 description 候选（多为产品页超长）；55 个已发布 URL 全部抓取成功，得 14 个主题簇与 2 组保守合并候选。**边界**：AI 不做视觉理解，alt 仅基于产品名/颜色/类目等文本上下文，涉及图片实拍的细节仍需人工确认。
+
+**同日续（写回实测 + 前端）**：单条探针验证了 `rankmath/v1/updateMeta` 可写——AISEOTools 自己发布的文章写入→回读→复原全部成功；但**管理员所有的页面/产品一律 403**（空参数只报 400 校验，说明卡点是对象归属权限）。另外直改 postmeta 不触发 LiteSpeed 清缓存，写后线上 HTML 会滞后，工具复核已改用带 `?ai_verify=` 的 URL。据此：`apply_meta` 增加权限错误分类与缓存感知回读；Web 端新增「⑭ AI 建议」面板（alt / meta / inventory 三张只读卡）；CLI 增加 `export --kind meta|alt` 导 Markdown+CSV 供人工批量粘贴。批量回填需先提升 AISEOTools 权限或换管理员凭据。
+
+**2026-12-07 回填完成**：后续排查发现 403 的真凶是 `updateMeta` 的 `objectType` 白名单只认 `post|term|user`（页面/产品传自己类型必被拒，与账户权限无关），改为统一按 `post` 提交后，用管理员应用密码（`data/wp-admin-app.txt`，CLI `--admin`）把 **27 条 meta description 全部写入，0 失败**；其中 26 条经线上渲染值复核一致（checkout 页因 WooCommerce 空车重定向无法在线复核）。随后手动清空 LSCache，线上生效。复核逻辑同时修正为 HTML 实体反转义 + `?ai_verify=` 绕缓存。
 
 ### 2026-12-05 · 更新保护升级：配置字节级校验 + 自动还原（updater guard）
 
