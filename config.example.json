@@ -12,6 +12,8 @@
   "wp_url": "https://fitfeverwear.com",
   "wp_user": "",
   "wp_app_password": "",
+  "wp_author_url": "",
+  "wp_publisher_logo": "",
   "wp_schema_types": ["FAQPage"],
   "gsc_site_url": "https://www.fitfeverwear.com/",
   "gsc_credentials_path": "gsc_credentials.json",
@@ -25,5 +27,8 @@
   "gcp_sa_credentials": "",
   "wc_consumer_key": "",
   "wc_consumer_secret": "",
+  "wc_consumer_key_rw": "",
+  "wc_consumer_secret_rw": "",
+  "demo_mode": false,
   "proxy": ""
 }

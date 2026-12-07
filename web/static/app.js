@@ -1,4 +1,4 @@
-// AI-SEO工具（试运行） - 前端逻辑
+// AI-SEO 工具 - 前端逻辑
 const $ = (id) => document.getElementById(id);
 const api = async (url, opts) => {
   const res = await fetch(url, opts);
@@ -47,6 +47,8 @@ document.querySelectorAll(".tab").forEach((btn) => {
     $("tab-" + btn.dataset.tab).classList.add("active");
     if (btn.dataset.tab === "files") loadFiles();
     if (btn.dataset.tab === "placements") loadPlacements();
+    if (btn.dataset.tab === "dash") loadDashboard();
+    if (btn.dataset.tab === "scoring") loadScoredTable();
   });
 });
 
@@ -381,6 +383,18 @@ $("btn-test-gsc").addEventListener("click", () => {
   });
 });
 
+$("btn-gsc-oauth").addEventListener("click", async () => {
+  const st = $("gsc-oauth-status");
+  st.textContent = "正在获取授权链接…";
+  try {
+    const d = await post("/api/gsc/oauth/start", {});
+    window.open(d.url, "_blank");
+    st.textContent = "已打开 Google 授权页，完成后自动保存 token";
+  } catch (e) {
+    st.textContent = "✗ " + e.message;
+  }
+});
+
 $("btn-test-psi").addEventListener("click", () => {
   testConfig("psi", "btn-test-psi", "psi-test-status", {
     api_key: $("cfg-psi-key").value.trim(),
@@ -626,7 +640,7 @@ const WIZ_MODS = [
   ["gsc", "⑤ Google 收录检查"],
   ["psi", "⑥ PSI 技术检查"],
   ["wc", "⑦ WooCommerce 审计"],
-  ["fb", "⑧ Facebook 发帖"],
+  ["fb", "⑧ Facebook 发帖（暂不可用：缺 Page Token）"],
 ];
 
 function wizDomain(site) {
@@ -743,8 +757,8 @@ function renderWizFields() {
   }
   if (wizOn("gsc")) {
     h += `<div class="wiz-sec"><h4>⑤ Google Search Console</h4>
-      <label>凭据文件（服务账号 JSON，相对项目根）<input id="wiz-gsc-cred" placeholder="gsc_credentials.json"></label>
-      <p class="hint">站点 URL 已由顶部域名自动生成；OAuth 个人账号可在安装后另行授权。</p></div>`;
+      <label>服务账号凭据（可选，相对项目根）<input id="wiz-gsc-cred" placeholder="留空可稍后在配置页用浏览器授权"></label>
+      <p class="hint">站点 URL 已由顶部域名自动生成。<b>个人 Google 账户</b>无需凭据文件：安装后在「⚙ 配置」→ GSC 点「🌐 浏览器授权」即可。</p></div>`;
   }
   if (wizOn("psi")) {
     h += `<div class="wiz-sec"><h4>⑥ PageSpeed Insights</h4>
@@ -1071,6 +1085,48 @@ $("btn-scoring").addEventListener("click", async () => {
   }
 });
 
+// ---------- ② 已评分选题 → ③ 一键填入 ----------
+const CHANNEL_VALUE = { "Google 通用": "google", "Facebook": "facebook", "Reddit": "reddit", "Quora": "quora" };
+async function loadScoredTable() {
+  const box = $("scored-table-box");
+  try {
+    const d = await api("/api/scored-latest");
+    if (!d.file) {
+      $("scored-file-tag").textContent = "未找到评分表";
+      box.innerHTML = '<p class="hint">暂无评分表。先点上方「生成评分表」，在 Excel 填完 8 个维度分后回到本页。</p>';
+      return;
+    }
+    $("scored-file-tag").textContent = String(d.file).split(/[\\/]/).pop();
+    if (!d.rows.length) {
+      box.innerHTML = '<p class="hint">评分表里还没有可展示的行（需先在 Excel 填写评分）。</p>';
+      return;
+    }
+    const rows = d.rows.map((r) => `
+      <tr>
+        <td>${escapeHtml(r.topic)}</td>
+        <td>${escapeHtml(r.channel || "-")}</td>
+        <td class="k">${escapeHtml(r.keyword || "-")}</td>
+        <td>${r.score != null
+          ? `<span class="badge ${r.band === "P1" ? "badge-ok" : r.band === "P2" ? "badge-warn" : "badge-bad"}">${r.band} ${r.score}</span>`
+          : `<span class="hint">${r.filled}/${r.total} 分</span>`}</td>
+        <td><button class="small fill-gen" data-topic="${escapeHtml(r.topic)}" data-kw="${escapeHtml(r.keyword || "")}" data-ch="${CHANNEL_VALUE[r.channel] || "google"}">填入③</button></td>
+      </tr>`).join("");
+    box.innerHTML = `<table class="draft"><thead><tr><th>选题</th><th>渠道</th><th>关键词(来源解析)</th><th>得分/优先级</th><th>操作</th></tr></thead><tbody>${rows}</tbody></table>`;
+    box.querySelectorAll("button.fill-gen").forEach((b) => b.addEventListener("click", () => {
+      $("gen-channel").value = b.dataset.ch;
+      $("gen-topic").value = b.dataset.topic;
+      if (b.dataset.kw) $("gen-keyword").value = b.dataset.kw;
+      const tip = $("gen-fill-hint");
+      tip.textContent = `✓ 已从②带入：${b.dataset.topic}`;
+      tip.hidden = false;
+      setTimeout(() => { tip.hidden = true; }, 4000);
+      document.querySelector('.tab[data-tab="generate"]').click();
+    }));
+  } catch (e) {
+    box.innerHTML = `<p class="msg-err">评分表读取失败：${escapeHtml(e.message)}</p>`;
+  }
+}
+
 // ---------- ③ 文章生成 ----------
 let lastArticle = null;
 let lastChannel = "google";
@@ -1078,19 +1134,19 @@ $("btn-generate").addEventListener("click", async () => {
   const btn = $("btn-generate");
   const result = $("generate-result");
   btn.disabled = true;
-  btn.textContent = "生成中…（约需 30–60 秒）";
+  btn.textContent = "生成中…";
   $("gen-output").textContent = "";
   try {
     const paa = $("gen-paa").value.split("\n").map((s) => s.trim()).filter(Boolean);
     const channel = $("gen-channel").value;
     const channelName = $("gen-channel").selectedOptions[0].textContent.split(" —— ")[0];
-    const data = await post("/api/generate", {
+    const data = await postJob("/api/generate-async", {
       topic: $("gen-topic").value.trim(),
       keyword: $("gen-keyword").value.trim(),
       paa_list: paa,
       product_info: $("gen-product").value.trim() || undefined,
       channel,
-    });
+    }, btn, "生成中…");
     lastArticle = data.markdown;
     lastChannel = channel;
     $("chk-channel").value = channel; // ⑥ 核查跟随本次渠道
@@ -1419,15 +1475,44 @@ $("btn-wc-audit").addEventListener("click", async () => {
   }
 });
 // ---------- ⑭ AI 建议（只出建议稿，不写回） ----------
+// 提交长任务并轮询进度：按钮上实时显示「百分比 + 阶段」，不再黑盒
+async function postJob(url, payload, btn, runningText) {
+  const d = await post(url, payload);
+  if (!d.job_id) return d;              // 兼容直接返回结果的端点
+  const origin = btn ? btn.textContent : "";
+  if (btn) { btn.disabled = true; btn.textContent = `${runningText}（排队中…）`; }
+  const t0 = Date.now();
+  for (let guard = 0; guard < 240; guard++) {   // 最长 ~6 分钟
+    await new Promise((r) => setTimeout(r, 1500));
+    let j;
+    try { j = await api(`/api/job/${d.job_id}`); } catch (e) { continue; }
+    const waited = Math.round((Date.now() - t0) / 1000);
+    if (btn) btn.textContent = `${runningText}（${j.progress}% ${j.message || ""} · 已等 ${waited}s）`;
+    if (j.state === "done") {
+      if (btn) { btn.disabled = false; btn.textContent = origin; }
+      return j.result || {};
+    }
+    if (j.state === "failed") {
+      if (btn) { btn.disabled = false; btn.textContent = origin; }
+      throw new Error(j.error || "任务失败");
+    }
+  }
+  if (btn) { btn.disabled = false; btn.textContent = origin; }
+  throw new Error("任务超时（>6 分钟），请查看服务器日志");
+}
+
 async function runAiSuggest(btnId, url, body, resultId, render) {
   const btn = $(btnId);
   const result = $(resultId);
   btn.disabled = true;
   const origin = btn.textContent;
-  btn.textContent = "运行中…（AI 调用较慢）";
   result.innerHTML = "";
   try {
-    const data = await post(url, body);
+    const asyncUrl = url.endsWith("ai-alt-suggest") ? "/api/ai-alt-suggest-async"
+      : url.endsWith("ai-meta-suggest") ? "/api/ai-meta-suggest-async" : null;
+    const data = asyncUrl
+      ? await postJob(asyncUrl, body, btn, "运行中…")
+      : await (async () => { btn.textContent = "运行中…（抓取较慢）"; return post(url, body); })();
     result.innerHTML = render(data);
   } catch (e) {
     result.innerHTML = `<p class="msg-err">✗ ${escapeHtml(e.message)}</p>`;
@@ -1436,6 +1521,157 @@ async function runAiSuggest(btnId, url, body, resultId, render) {
     btn.textContent = origin;
   }
 }
+
+// ---------- ⑭ 草稿应用区：逐条核对 + 面板内写回（默认不自动写，必须人工确认） ----------
+const aiDraftState = { alt: null, meta: null };
+
+function _draftIds(kind) {
+  const prefix = kind === "alt" ? "ai-alt" : "ai-meta";
+  return { prefix, table: `${prefix}-draft-table`, info: `${prefix}-draft-info`,
+           apply: `btn-${prefix}-apply`, load: `btn-${prefix}-load` };
+}
+
+function renderDraftTable(kind) {
+  const { table, info, apply } = _draftIds(kind);
+  const box = $(table);
+  if (!box) return;
+  const st = aiDraftState[kind];
+  if (!st || !st.items || !st.items.length) {
+    box.innerHTML = st && st.draft ? `<p class="draft-empty">${escapeHtml(st.draft)}（无待应用条目）</p>` : "";
+    $(info).textContent = st && st.draft ? st.draft : "尚未载入草稿";
+    $(apply).disabled = true;
+    return;
+  }
+  $(info).textContent = `${st.draft} · 共 ${st.items.length} 条`;
+  const isAlt = kind === "alt";
+  let html = `<table class="draft"><thead><tr>
+    <th style="width:34px"><input type="checkbox" id="${_draftIds(kind).prefix}-check-all" checked aria-label="全选"></th>
+    <th>#</th><th>对象</th><th>原因</th><th>现值</th><th>建议写入</th><th style="width:170px">结果</th></tr></thead><tbody>`;
+  for (const it of st.items) {
+    const st8 = String(it.status || "");
+    // 历史草稿里存在 applied_verified 等值，统一按前缀判定
+    const done = st8.startsWith("applied");
+    const obj = isAlt
+      ? `${escapeHtml(it.product_name || "")}（图 ${escapeHtml(String(it.image_id))}）`
+      : `${escapeHtml(it.type)}<br>${escapeHtml(it.url)}`;
+    const before = escapeHtml(isAlt ? (it.current_alt || "（空）") : (it.current_description || "（空）"));
+    const after = escapeHtml(isAlt ? it.suggested_alt : it.suggested_description);
+    html += `<tr data-idx="${it.index != null ? it.index : ""}">
+      <td><input type="checkbox" class="draft-check" value="${it.index}" ${done ? "disabled" : "checked"}></td>
+      <td class="draft-idx">${it.index}</td><td>${obj}</td><td>${escapeHtml(it.reason || "")}</td>
+      <td class="before">${before}</td><td class="after">${after}</td>
+      <td class="res">${done ? `<span class="badge badge-ok">已应用</span>
+        <button class="small undo-row" data-idx="${it.index}" title="恢复为 AI 写入前的原文">↩ 撤销</button>` : ""}</td></tr>`;
+  }
+  html += "</tbody></table>";
+  box.innerHTML = html;
+  box.querySelectorAll("button.undo-row").forEach((b) => b.addEventListener("click", () => undoDraftRow(kind, parseInt(b.dataset.idx, 10))));
+  $(apply).disabled = false;
+}
+
+async function undoDraftRow(kind, idx) {
+  const { table } = _draftIds(kind);
+  showModal(
+    "确认撤销这一条？",
+    `<p>将把该行恢复为 <b>AI 写入前</b> 的原文（快照取自草稿生成时刻的线上值）。<br>撤销同样会逐条回读复核。</p>`,
+    true,
+    {
+      okLabel: "确认撤销",
+      onOk: async () => {
+        closeModal();
+        try {
+          const d = await post("/api/ai-undo", { kind, indices: [idx] });
+          await loadLatestDraft(kind, { silent: true });
+          const row = document.querySelector(`#${table} tr[data-idx="${idx}"] .res`);
+          if (row && d.results && d.results[0]) {
+            const r = d.results[0];
+            const st8 = String(r.status || "");
+            if (r.ok && st8.startsWith("applied")) row.innerHTML = '<span class="badge badge-ok">↩ 已还原</span>';
+            else if (st8.startsWith("applied")) row.innerHTML = `<span class="badge badge-warn">↩ 已还原 · ${st8.includes("mismatch") ? "回读待缓存刷新" : st8.includes("unknown") ? "回读失败" : escapeHtml(r.error || "需复核")}</span>`;
+            else row.innerHTML = `<span class="badge badge-bad">✗ ${escapeHtml(r.error || "撤销失败")}</span>`;
+          }
+          showModal("✓ 撤销完成",
+            `<p>成功 ${d.stats.ok} 条 · 需复核 ${d.stats.warn} 条 · 失败 ${d.stats.bad} 条。</p>`,
+            false);
+        } catch (e) {
+          showModal("✗ 撤销失败", `<p>${escapeHtml(e.message)}</p>`, false);
+        }
+      },
+    }
+  );
+}
+
+async function loadLatestDraft(kind, opts = {}) {
+  try {
+    const d = await api(`/api/ai-draft?kind=${encodeURIComponent(kind)}`);
+    aiDraftState[kind] = d;
+    renderDraftTable(kind);
+    if (!opts.silent) showModal("✓ 草稿已载入", `<p>${escapeHtml(d.draft)}</p>`, false);
+  } catch (e) {
+    aiDraftState[kind] = null;
+    renderDraftTable(kind);
+    if (!opts.silent) showModal("✗ 载入失败", `<p>${escapeHtml(e.message)}</p>`, false);
+  }
+}
+
+async function applySelectedDraft(kind) {
+  const st = aiDraftState[kind];
+  const { table, apply } = _draftIds(kind);
+  if (!st || !st.items) return;
+  const idxNodes = [...document.querySelectorAll(`#${table} input.draft-check:checked`)];
+  if (!idxNodes.length) { showModal("未选中条目", "<p>请先勾选要写回的条目。</p>", false); return; }
+  const indices = idxNodes.map((n) => parseInt(n.value, 10));
+  const label = kind === "alt" ? "产品图 alt（媒体库）" : "meta description（Rank Math）";
+  showModal(
+    `确认写回 ${indices.length} 条到 WordPress？`,
+    `<p>类型：${label}。<br>请确认已在表中逐条核对「建议写入」列。写回后如反悔，可在该行点「↩ 撤销」恢复为写入前原文。</p>`,
+    true,
+    {
+      okLabel: "确认写回",
+      onOk: async () => {
+        closeModal();
+        const btn = $(apply);
+        btn.disabled = true;
+        btn.textContent = "写回中…";
+        try {
+          const d = await post("/api/ai-apply", { kind, indices });
+          await loadLatestDraft(kind, { silent: true });
+          const byIndex = {};
+          indices.forEach((idx, k) => { byIndex[idx] = d.results[k]; });
+          for (const idx of Object.keys(byIndex)) {
+            const row = document.querySelector(`#${table} tr[data-idx="${idx}"] .res`);
+            if (!row) continue;
+            const r = byIndex[idx];
+            const st8 = String(r.status || "");
+            if (r.ok && st8.startsWith("applied")) row.innerHTML = '<span class="badge badge-ok">✅ 已写入 · 回读一致</span>';
+            else if (st8.startsWith("applied")) row.innerHTML = `<span class="badge badge-warn">⚠️ 已写入 · ${st8.includes("mismatch") ? "回读待缓存刷新" : st8.includes("unknown") ? "回读失败" : escapeHtml(r.error || "需复核")}</span>`;
+            else row.innerHTML = `<span class="badge badge-bad">❌ ${escapeHtml(r.error || "失败")}</span>`;
+          }
+          showModal("✓ 写回完成",
+            `<p>成功 ${d.stats.ok} 条 · 需复核 ${d.stats.warn} 条 · 失败 ${d.stats.bad} 条。</p>`,
+            false);
+        } catch (e) {
+          showModal("✗ 写回失败", `<p>${escapeHtml(e.message)}</p>`, false);
+        } finally {
+          btn.disabled = false;
+          btn.textContent = "应用选中到 WordPress";
+        }
+      },
+    }
+  );
+}
+
+$("btn-ai-alt-load").addEventListener("click", () => loadLatestDraft("alt"));
+$("btn-ai-meta-load").addEventListener("click", () => loadLatestDraft("meta"));
+$("btn-ai-alt-apply").addEventListener("click", () => applySelectedDraft("alt"));
+$("btn-ai-meta-apply").addEventListener("click", () => applySelectedDraft("meta"));
+document.querySelectorAll("#ai-alt-draft-table, #ai-meta-draft-table").forEach((box) => {
+  box.addEventListener("change", (e) => {
+    if (e.target && e.target.id.endsWith("-check-all")) {
+      box.querySelectorAll("input.draft-check").forEach((c) => { c.checked = e.target.checked; });
+    }
+  });
+});
 
 $("btn-ai-alt").addEventListener("click", () =>
   runAiSuggest(
@@ -1458,7 +1694,9 @@ $("btn-ai-alt").addEventListener("click", () =>
       for (const it of data.items || []) {
         html += `<tr><td>${escapeHtml(it.product_name || "")}</td><td>${escapeHtml(String(it.image_id))}</td><td>${escapeHtml(it.reason)}</td><td>${escapeHtml((it.current_alt || "").slice(0, 60))}</td><td>${escapeHtml(it.suggested_alt)}</td></tr>`;
       }
-      html += `</tbody></table><p style="font-size:13px">草稿：${escapeHtml(data.draft)}（核对后用 CLI <code>--apply</code> 写回）</p>`;
+      html += `</tbody></table><p style="font-size:13px">草稿：${escapeHtml(data.draft)}（可在下方「草稿应用」区核对并直接写回）</p>`;
+      aiDraftState.alt = { draft: data.draft, items: data.items || [] };
+      renderDraftTable("alt");
       return html;
     }
   )
@@ -1482,7 +1720,9 @@ $("btn-ai-meta").addEventListener("click", () =>
         const cur = (it.current_description || "").replace(/\n/g, " ");
         html += `<tr><td>${escapeHtml(it.type)}</td><td>${escapeHtml(it.url)}</td><td>${escapeHtml(it.reason)}</td><td>${escapeHtml(cur.slice(0, 80))}</td><td>${escapeHtml(it.suggested_description)}</td></tr>`;
       }
-      html += `</tbody></table><p style="font-size:13px">草稿：${escapeHtml(data.draft)}（核对后用 CLI <code>--apply</code> 写回）</p>`;
+      html += `</tbody></table><p style="font-size:13px">草稿：${escapeHtml(data.draft)}（可在下方「草稿应用」区核对并直接写回）</p>`;
+      aiDraftState.meta = { draft: data.draft, items: data.items || [] };
+      renderDraftTable("meta");
       return html;
     }
   )
@@ -1501,24 +1741,77 @@ $("btn-ai-inv").addEventListener("click", () =>
       const s = data.stats || {};
       let html = `<h3>汇总</h3><p style="font-size:13px">URL ${s.urls} · 抓取成功 ${s.ok} · 失败 ${s.failed} · 主题簇 ${s.clusters} · 合并候选 ${s.merge_candidates} · 近重复 ${s.heuristic_dupes}</p>`;
       if (data.clusters && data.clusters.length) {
-        html += `<h3>主题簇</h3><table class="mini"><thead><tr><th>主题</th><th>页面数</th><th>代表页</th></tr></thead><tbody>`;
+        html += `<h3>主题簇</h3><table class="mini"><thead><tr><th>主题</th><th>页面数</th><th>代表页</th><th></th></tr></thead><tbody>`;
         for (const c of data.clusters) {
-          html += `<tr><td>${escapeHtml(c.topic || "")}</td><td>${(c.urls || []).length}</td><td>${escapeHtml(c.primary || "")}</td></tr>`;
+          html += `<tr><td>${escapeHtml(c.topic || "")}</td><td>${(c.urls || []).length}</td><td>${escapeHtml(c.primary || "")}</td><td><button class="mini-btn" data-uq="${escapeHtml(c.primary || "")}" data-uqr="主题簇：${escapeHtml(c.topic || "")}">＋更新队列</button></td></tr>`;
         }
         html += `</tbody></table>`;
       }
       if (data.merge_candidates && data.merge_candidates.length) {
-        html += `<h3>合并候选（保守）</h3><table class="mini"><thead><tr><th>合并掉</th><th>并入</th><th>理由</th></tr></thead><tbody>`;
+        html += `<h3>合并候选（保守）</h3><table class="mini"><thead><tr><th>合并掉</th><th>并入</th><th>理由</th><th></th></tr></thead><tbody>`;
         for (const m of data.merge_candidates) {
-          html += `<tr><td>${escapeHtml(m.keep || "")}</td><td>${escapeHtml(m.merge_into || "")}</td><td>${escapeHtml(m.reason || "")}</td></tr>`;
+          html += `<tr><td>${escapeHtml(m.keep || "")}</td><td>${escapeHtml(m.merge_into || "")}</td><td>${escapeHtml(m.reason || "")}</td><td><button class="mini-btn" data-uq="${escapeHtml(m.keep || "")}" data-uqr="近重复合并：${escapeHtml(m.reason || "")}">＋更新队列</button></td></tr>`;
         }
         html += `</tbody></table>`;
       }
-      html += `<p style="font-size:13px">草稿：${escapeHtml(data.draft)}</p>`;
+      html += `<p style="font-size:13px">草稿：${escapeHtml(data.draft)}</p><div id="uq-box"></div>`;
+      setTimeout(refreshQueueBox, 50);
       return html;
     }
   )
 );
+
+// 更新队列：⑨ 盘点结果 → 旧文更新待办（GET/POST /api/update-queue）
+async function refreshQueueBox() {
+  const box = $("uq-box");
+  if (!box) return;
+  try {
+    const q = await api("/api/update-queue");
+    const open = q.filter((x) => !x.done);
+    let html = `<h3>旧文更新队列（${open.length} 待办 / 共 ${q.length}）</h3>`;
+    if (!q.length) {
+      html += '<p class="hint">队列为空。把近重复页或高曝光低点击页加入队列，更新完成后点 ✓。</p>';
+    } else {
+      html += '<table class="mini"><thead><tr><th>URL</th><th>理由</th><th>状态</th><th></th></tr></thead><tbody>';
+      for (const x of q) {
+        html += `<tr><td>${escapeHtml(x.url)}</td><td>${escapeHtml(x.reason || "")}</td><td>${x.done ? "✓ 已完成" : "待办"}</td><td>${x.done ? "" : `<button class="mini-btn" data-uq-done="${escapeHtml(x.url)}">✓ 完成</button>`}</td></tr>`;
+      }
+      html += "</tbody></table>";
+    }
+    box.innerHTML = html;
+  } catch (e) {
+    box.innerHTML = `<p class="msg-err">读取更新队列失败：${e.message}</p>`;
+  }
+}
+
+$("ai-inv-result").addEventListener("click", async (ev) => {
+  const addBtn = ev.target.closest("[data-uq]");
+  if (addBtn) {
+    try {
+      const r = await api("/api/update-queue", {
+        method: "POST",
+        body: JSON.stringify({ url: addBtn.dataset.uq, reason: addBtn.dataset.uqr || "" }),
+      });
+      alert(`已加入更新队列（新增 ${r.added}，共 ${r.total}）`);
+      refreshQueueBox();
+    } catch (e) {
+      alert("加入失败：" + e.message);
+    }
+    return;
+  }
+  const doneBtn = ev.target.closest("[data-uq-done]");
+  if (doneBtn) {
+    try {
+      await api("/api/update-queue/done", {
+        method: "POST",
+        body: JSON.stringify({ url: doneBtn.dataset.uqDone }),
+      });
+      refreshQueueBox();
+    } catch (e) {
+      alert("标记失败：" + e.message);
+    }
+  }
+});
 // ---------- ⑦ 文件 ----------
 async function loadFiles() {
   const box = $("files-result");
@@ -1668,6 +1961,71 @@ async function waitAndReload(timeoutMs = 90000) {
 }
 
 $("btn-check-update").addEventListener("click", checkUpdate);
+
+// ---------- ❓ 帮助：手册直达 + 运行日志 ----------
+const HELP_DOCS = [
+  {
+    name: "AI-SEO工具 操作手册",
+    file: "docs/fitfeverwear-seo-tool-操作手册.docx",
+    desc: "从启动、配置向导到采集→评分→生成→发布→收录的完整操作流程（含截图）。",
+  },
+  {
+    name: "MCP-Server 安装与使用手册",
+    file: "docs/MCP-Server安装与使用手册.docx",
+    desc: "如何让 AI 助手（妙手）直接调用本工具的 CLI/MCP 接口，以及安装配置步骤。",
+  },
+];
+
+function helpDocUrl(file) {
+  return "/api/download?name=" + encodeURIComponent(file);
+}
+
+async function openHelp() {
+  const links = HELP_DOCS.map(
+    (d) => `<div class="help-doc">
+      <p><b>${escapeHtml(d.name)}</b><br><span class="hint">${escapeHtml(d.desc)}</span></p>
+      <a class="small" href="${helpDocUrl(d.file)}" target="_blank" rel="noopener">⬇ 下载/打开手册</a>
+    </div>`
+  ).join("");
+  showModal(
+    "帮助中心",
+    `<p>第一次使用？建议按顺序：<b>① 配置向导</b>（⚙ 配置页顶部）→ <b>② 操作手册</b>过一遍主流程。</p>
+     ${links}
+     <p class="hint">手册同时存放在项目 <code>docs/</code> 目录；GSC 凭据重建、关键词研究等其他手册也在其中。</p>
+     <h4 style="margin:14px 0 6px">运行日志</h4>
+     <p class="hint">服务异常时先看这里。希望服务被挂掉后自动重启，可双击项目根目录的 <code>start-watchdog.bat</code> 启动看门狗（每 30 秒探测一次，假死会自动结束并重新拉起）。</p>
+     <button id="btn-load-logs" type="button" class="small">加载日志尾部</button>
+     <pre id="help-logs" class="log-box" hidden></pre>`,
+    false
+  );
+  $("btn-load-logs").addEventListener("click", async () => {
+    const pre = $("help-logs");
+    const btn = $("btn-load-logs");
+    btn.disabled = true;
+    btn.textContent = "加载中…";
+    try {
+      const data = await api("/api/logs?n=100");
+      const parts = [];
+      for (const key of ["app", "watchdog"]) {
+        const e = data[key] || {};
+        parts.push(`===== ${key} (${e.file || ""}) =====`);
+        if (e.error) parts.push(`读取失败：${e.error}`);
+        else if (!e.lines || !e.lines.length) parts.push("(暂无日志)");
+        else parts.push(e.lines.join("\n"));
+      }
+      pre.textContent = parts.join("\n");
+      pre.hidden = false;
+    } catch (err) {
+      pre.textContent = "日志读取失败：" + err.message;
+      pre.hidden = false;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "刷新日志";
+    }
+  });
+}
+
+$("btn-help").addEventListener("click", openHelp);
 
 // ---------- ⑤+ 页面漏斗（GSC，不依赖 GA4） ----------
 $("btn-funnel").addEventListener("click", async () => {
@@ -1970,17 +2328,118 @@ async function loadSetupStatus(force = false) {
 
 $("btn-setup").addEventListener("click", openSetupModal);
 
+// ---------- 总览驾驶舱 ----------
+async function loadDashboard() {
+  const boxC = $("dash-channels");
+  try {
+    const d = await api("/api/dashboard");
+    boxC.innerHTML = (d.channels || []).map((c) => `
+      <p class="setup-line"><span class="dot ${c.ready ? "ok" : "err"}"></span>
+        <b>${escapeHtml(c.name)}</b>　<span class="k">${c.ready ? "已就绪" : "未配置"}</span></p>`).join("");
+    const acts = d.actions || [];
+    $("dash-actions").innerHTML = acts.length ? acts.map((a, i) => `
+      <button class="draft-act" data-tab="${escapeHtml(a.tab)}">
+        <b>${i + 1}. ${escapeHtml(a.label)}</b><br>
+        <span class="hint">${escapeHtml(a.reason)}</span>
+      </button>`).join("") : '<p class="hint">暂无待办，所有通道正常。</p>';
+    $("dash-actions").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => {
+      const tab = document.querySelector(`.tab[data-tab="${b.dataset.tab}"]`);
+      if (tab) tab.click();
+    }));
+    const A = d.artifacts || {};
+    const rows = [];
+    rows.push('<p class="setup-line"><b>流水线运行</b> <span class="k">' +
+      ((A.pipelines || []).length ? escapeHtml(A.pipelines.join("、")) : "尚未运行") + '</span></p>');
+    if (A.latest_report) {
+      const tail = String(A.latest_report).split(/[\\/]/).slice(-2).join("/");
+      rows.push(`<p class="setup-line"><b>最新报告</b> <span class="k">${escapeHtml(tail)}</span></p>`);
+    }
+    const scored = A.scored || [];
+    rows.push('<p class="setup-line"><b>已评分选题</b> <span class="k">' +
+      (scored.length ? escapeHtml(String(scored[0].file).split(/[\\/]/).pop()) +
+        (scored.length > 1 ? ` 等 ${scored.length} 份` : '') : '无') + '</span></p>');
+    const drafts = Object.entries(A.drafts || {}).filter(([, v]) => v > 0);
+    rows.push('<p class="setup-line"><b>AI 草稿</b> <span class="k">' +
+      escapeHtml(drafts.length ? drafts.map(([k, v]) => `${k}:${v}`).join('  ') : '无') + '</span></p>');
+    rows.push(`<p class="setup-line"><b>已发布 URL</b> <span class="k">${A.published_count || 0} 条（⑤收录检查用）</span></p>`);
+    $("dash-artifacts").innerHTML = rows.join("");
+    loadReviewTips();
+  } catch (e) {
+    boxC.innerHTML = `<p class="hint">总览加载失败：${escapeHtml(e.message)}</p>`;
+  }
+}
+
+const TIP_TAB_RULES = [
+  [/评分|打分|填.*列/i, "scoring"],
+  [/生成|初稿|文章/i, "generate"],
+  [/发布|publish/i, "publish"],
+  [/收录|sitemap/i, "index"],
+  [/回填|效果/i, "files"],
+];
+
+async function loadReviewTips() {
+  const box = $("dash-tips");
+  try {
+    const d = await api("/api/review-tips");
+    if (!d.report) {
+      box.innerHTML = '<p class="hint">尚未运行过流水线（scripts/run_pipeline.py）；运行后这里会给出需要人工处理的清单。</p>';
+      return;
+    }
+    let html = "";
+    if (d.tips && d.tips.length) {
+      html += "<ol class=\"tip-list\">" + d.tips.map((t) => {
+        let tab = "";
+        for (const [re, name] of TIP_TAB_RULES) { if (re.test(t)) { tab = name; break; } }
+        return `<li>${escapeHtml(t)}${tab ? ` <button class="small goto-tab" data-tab="${tab}">去处理 →</button>` : ""}</li>`;
+      }).join("") + "</ol>";
+    } else {
+      html += '<p class="hint">报告里没有待办项。</p>';
+    }
+    html += `<p class="hint">报告：<a href="/api/download?name=${encodeURIComponent(String(d.report).replace(/^[A-Z]:/, "").replace(/\\/g, "/"))}" target="_blank">${escapeHtml(String(d.report).split(/[\\/]/).slice(-2).join("/"))}</a></p>`;
+    box.innerHTML = html;
+    box.querySelectorAll("button.goto-tab").forEach((b) => b.addEventListener("click", () => {
+      const tab = document.querySelector(`.tab[data-tab="${b.dataset.tab}"]`);
+      if (tab) tab.click();
+    }));
+  } catch (e) {
+    box.innerHTML = `<p class="hint">复盘提示加载失败：${escapeHtml(e.message)}</p>`;
+  }
+}
+
+// ---------- 示例模式 ----------
+async function loadDemoBanner() {
+  try {
+    const d = await api("/api/demo");
+    $("demo-banner").hidden = !d.demo;
+  } catch (e) { /* 辅助信息，静默 */ }
+}
+
+async function setDemo(on) {
+  await post("/api/demo", { on });
+  await loadDemoBanner();
+  showModal(
+    on ? "🎮 示例模式已开启" : "已退出示例模式",
+    on ? "<p>采集 / 生成 / AI 建议使用预置数据；写回与发布类操作已停用（防止误写真实站点）。</p>"
+       : "<p>已恢复真实模式。</p>",
+    false);
+}
+
+$("btn-demo-off").addEventListener("click", () => setDemo(false));
+$("btn-demo").addEventListener("click", () => setDemo(true));
+
 // ---------- 初始化 ----------
 checkConfig();
+loadDemoBanner();
+loadDashboard();
 loadProfiles();
 loadConfig();
 loadSkillStatus();
 loadSetupStatus().then(() => {
-  // 每次重新打开站点，自动弹一次详情；关掉本轮就不再弹，点按钮随时能再看。
-  // 但若此刻已有弹窗（例如用户已经在配置向导里），不再抢屏，等下次刷新再提示。
+  // 首次打开默认弹「帮助中心」（手册直达 + 运行日志），不再抢屏弹待接入项详情；
+  // 「N 项待接入」按钮保留在顶栏，随时可点开查看。若已有弹窗占屏则跳过。
   const mask = $("modal-mask");
-  if (setupData && setupBadCount(setupData) > 0 && !mask.classList.contains("on")) {
-    openSetupModal();
+  if (!mask.classList.contains("on")) {
+    openHelp();
   }
 });
 silentUpdateCheck();

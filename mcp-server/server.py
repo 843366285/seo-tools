@@ -289,8 +289,8 @@ def gsc_page_funnel(days: int = 28, site_url: str = "") -> dict:
     cfg = _load_cfg()
     site = (site_url or cfg.get("gsc_site_url") or "sc-domain:fitfeverwear.com").strip()
     cred = cfg.get("gsc_credentials_path", "gsc_credentials.json")
-    if not Path(cred).exists():
-        raise ValueError(f"缺少 GSC 凭据文件：{cred}")
+    if not core.gsc_creds_available(cred):
+        raise ValueError("缺少 GSC 凭据（OAuth token 或服务账号文件均不存在）")
     rows = core.get_page_funnel(
         site, cred, core.proxy_from_config(cfg), days=int(days)
     )
@@ -310,8 +310,8 @@ def gsc_check_index(url: str, site_url: str = "") -> dict:
     cfg = _load_cfg()
     site = (site_url or cfg.get("gsc_site_url") or "sc-domain:fitfeverwear.com").strip()
     cred = cfg.get("gsc_credentials_path", "gsc_credentials.json")
-    if not Path(cred).exists():
-        raise ValueError(f"缺少 GSC 凭据文件：{cred}")
+    if not core.gsc_creds_available(cred):
+        raise ValueError("缺少 GSC 凭据（OAuth token 或服务账号文件均不存在）")
     try:
         return core.check_index(url, site, cred, proxies=core.proxy_from_config(cfg))
     except Exception as e:

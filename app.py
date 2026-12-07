@@ -3,9 +3,14 @@
 提供 Web UI + REST API，供桌面应用（pywebview）和浏览器调用。
 """
 import json
+import logging
+import os
 import socket
 import sys
+import threading
 import time
+import uuid
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 import requests
@@ -44,6 +49,30 @@ app = Flask(
     template_folder=str(RESOURCE_DIR / "web" / "templates"),
     static_folder=str(RESOURCE_DIR / "web" / "static"),
 )
+
+# ---------- 运行日志 ----------
+# 聚合到 data/logs/app.log，供「帮助 → 运行日志」查看与看门狗排障。
+LOG_DIR = DATA_DIR / "logs"
+LOG_DIR.mkdir(exist_ok=True)
+LOG_FILE = LOG_DIR / "app.log"
+
+
+def _setup_file_logging():
+    try:
+        handler = RotatingFileHandler(
+            str(LOG_FILE), maxBytes=1024 * 1024, backupCount=3, encoding="utf-8"
+        )
+        handler.setFormatter(
+            logging.Formatter("%(asctime)s %(levelname)s %(message)s", "%Y-%m-%d %H:%M:%S")
+        )
+        root = logging.getLogger()
+        root.setLevel(logging.INFO)
+        root.addHandler(handler)
+    except Exception as e:  # 日志失败不能拖垮主服务
+        print(f"[日志] 文件日志初始化失败：{e}", file=sys.stderr)
+
+
+_setup_file_logging()
 
 
 # ---------- 配置 ----------
@@ -129,8 +158,11 @@ SECRET_KEYS = (
     "custom_api_key",
     "wp_app_password",
     "psi_api_key",
+    "gcp_sa_credentials",
     "wc_consumer_key",
     "wc_consumer_secret",
+    "wc_consumer_key_rw",
+    "wc_consumer_secret_rw",
 )
 
 
@@ -265,12 +297,22 @@ def profiles_detail():
 
 @app.route("/api/profiles/export", methods=["GET"])
 def profiles_export():
-    """导出档案为 JSON 文件（交付给单独安装的客户 / 备份）。"""
+    """导出档案为 JSON 文件（交付给单独安装的客户 / 备份）。
+
+    加 ?mask=1 时对密钥字段脱敏后再导出，供截图/外发场景使用；
+    正式交付请用明文导出或「导出备份包」。
+    """
     name = (request.args.get("name") or "").strip()
     try:
         text = config_store.export_profile(name)
     except config_store.ProfileError as e:
         return _profile_error(e)
+    if request.args.get("mask") == "1":
+        cfg = json.loads(text)
+        for k in SECRET_KEYS:
+            if cfg.get(k):
+                cfg[k] = mask(cfg[k])
+        text = json.dumps(cfg, indent=2, ensure_ascii=False)
     from flask import Response
     return Response(
         text,
@@ -635,6 +677,19 @@ def collect():
             "expanded": expanded,
         })
 
+    if cfg.get("demo_mode"):
+        import pandas as pd
+        src = DEMO_DIR / "serp_raw_private_label_swimwear.xlsx"
+        df = pd.read_excel(src)
+        out = DATA_DIR / "serp_raw_demo.xlsx"
+        df.to_excel(out, index=False)
+        return jsonify({
+            "ok": True, "demo": True,
+            "rows": int(len(df)), "queries": len(queries),
+            "file": out.name, "expanded": expanded,
+            "preview": df.head(20).to_dict("records"),
+        })
+
     serp = core.resolve_serp_config(cfg)
     if not serp["api_key"]:
         return jsonify({
@@ -713,6 +768,9 @@ def generate():
 
 @app.route("/api/publish", methods=["POST"])
 def publish():
+    guard = _demo_guard()
+    if guard:
+        return guard
     cfg = load_config()
     data = request.get_json(force=True)
     if not cfg.get("wp_url") or not cfg.get("wp_user") or not cfg.get("wp_app_password"):
@@ -1069,6 +1127,158 @@ def ai_meta_suggest_api():
         return jsonify({"error": core.friendly_error(e)}), 500
 
 
+def _latest_ai_draft(kind):
+    """返回指定类型最新的 AI 建议草稿路径（排除 manual_*），无则 None。"""
+    if kind not in ("alt", "meta"):
+        return None
+    drafts = sorted(ai_suggest.DRAFT_DIR.glob(f"{kind}_*.json"),
+                    key=lambda p: p.stat().st_mtime, reverse=True)
+    return drafts[0] if drafts else None
+
+
+@app.route("/api/ai-draft", methods=["GET"])
+def ai_draft_api():
+    """读取最近一次 AI 建议草稿（只读，供面板展示与勾选写回）。"""
+    kind = request.args.get("kind") or ""
+    path = _latest_ai_draft(kind)
+    if not path:
+        return jsonify({"ok": False, "error": "还没有草稿，请先扫描并起草"}), 400
+    try:
+        payload = ai_suggest.load_draft(path)
+        items = payload.get("items") or []
+        slim = []
+        for i, it in enumerate(items):
+            row = {"index": i, "status": it.get("status")}
+            if kind == "alt":
+                row.update(product_id=it.get("product_id"),
+                           product_name=it.get("product_name"),
+                           image_id=it.get("image_id"), reason=it.get("reason"),
+                           current_alt=it.get("current_alt"),
+                           suggested_alt=it.get("suggested_alt"))
+            else:
+                row.update(type=it.get("type"), id=it.get("id"), url=it.get("url"),
+                           reason=it.get("reason"),
+                           current_description=it.get("current_description"),
+                           suggested_description=it.get("suggested_description"))
+            slim.append(row)
+        return jsonify({"ok": True, "kind": kind, "draft": str(path), "items": slim})
+    except Exception as e:
+        return jsonify({"error": core.friendly_error(e)}), 500
+
+
+@app.route("/api/ai-apply", methods=["POST"])
+def ai_apply_api():
+    """按选中条目把草稿写回 WordPress（必须由人在面板逐条核对后确认调用）。"""
+    guard = _demo_guard()
+    if guard:
+        return guard
+    cfg = load_config()
+    data = request.get_json(force=True, silent=True) or {}
+    kind = data.get("kind") or ""
+    try:
+        indices = [int(i) for i in (data.get("indices") or [])]
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "indices 格式错误"}), 400
+    path = _latest_ai_draft(kind)
+    if not path or not indices:
+        return jsonify({"ok": False, "error": "缺少草稿或未选中任何条目"}), 400
+    try:
+        payload = ai_suggest.load_draft(path)
+        items = payload.get("items") or []
+        chosen = [items[i] for i in indices if 0 <= i < len(items)]
+        if not chosen:
+            return jsonify({"ok": False, "error": "选中的条目无效"}), 400
+        if kind == "alt":
+            results = ai_suggest.apply_alt(cfg, chosen, dry_run=False)
+        elif kind == "meta":
+            results = ai_suggest.apply_meta(cfg, chosen, dry_run=False,
+                                            proxies=core.proxy_from_config(cfg))
+        else:
+            return jsonify({"ok": False, "error": "kind 仅支持 alt / meta"}), 400
+        payload["apply_results"] = results
+        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2),
+                        encoding="utf-8")
+        # 已应用的状态名兼容历史值（applied / applied_verified / applied_verify_*）
+        ok = sum(1 for r in results
+                 if r.get("ok") and str(r.get("status") or "").startswith("applied"))
+        warn = sum(1 for r in results
+                   if not r.get("ok") and str(r.get("status") or "").startswith("applied"))
+        bad = len(results) - ok - warn
+        return jsonify({"ok": True, "stats": {"ok": ok, "warn": warn, "bad": bad},
+                        "results": results})
+    except Exception as e:
+        return jsonify({"error": core.friendly_error(e)}), 500
+
+
+@app.route("/api/ai-undo", methods=["POST"])
+def ai_undo_api():
+    """撤销：把选中条目的 current_* 快照写回站点（仅 alt / meta 支持）。
+
+    草稿 items 里的 current_alt / current_description 就是应用前的线上值，
+    这里把它们当作 suggested_* 再写回一次，等效于一键还原。
+    """
+    guard = _demo_guard()
+    if guard:
+        return guard
+    cfg = load_config()
+    data = request.get_json(force=True, silent=True) or {}
+    kind = data.get("kind") or ""
+    try:
+        indices = [int(i) for i in (data.get("indices") or [])]
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "indices 格式错误"}), 400
+    path = _latest_ai_draft(kind)
+    if not path or not indices:
+        return jsonify({"ok": False, "error": "缺少草稿或未选中任何条目"}), 400
+    try:
+        payload = ai_suggest.load_draft(path)
+        items = payload.get("items") or []
+        chosen = [items[i] for i in indices if 0 <= i < len(items)]
+        if not chosen:
+            return jsonify({"ok": False, "error": "选中的条目无效"}), 400
+        if kind == "alt":
+            skip = [it for it in chosen if not (it.get("current_alt") or "").strip()]
+            undo_items = [{"image_id": it.get("image_id"),
+                           "product_id": it.get("product_id"),
+                           "src": it.get("src"),
+                           "suggested_alt": (it.get("current_alt") or "").strip()}
+                          for it in chosen if (it.get("current_alt") or "").strip()]
+        elif kind == "meta":
+            skip = [it for it in chosen if not (it.get("current_description") or "").strip()]
+            undo_items = [dict(it, suggested_description=(it.get("current_description") or "").strip())
+                          for it in chosen if (it.get("current_description") or "").strip()]
+        else:
+            return jsonify({"ok": False, "error": "kind 仅支持 alt / meta"}), 400
+        if kind == "alt":
+            results = ai_suggest.apply_alt(cfg, undo_items, dry_run=False)
+        else:
+            results = ai_suggest.apply_meta(cfg, undo_items, dry_run=False,
+                                            proxies=core.proxy_from_config(cfg))
+        # 空快照（原文本来就为空）明确告知，不静默丢弃
+        skip_note = {"ok": False, "status": "skipped",
+                     "error": "原文为空，无法还原（站点接口不接受空值）"}
+        if kind == "alt":
+            for it in skip:
+                skip_note.update(image_id=it.get("image_id"), product_id=it.get("product_id"))
+                results.append(dict(skip_note))
+        else:
+            for it in skip:
+                skip_note.update(type=it.get("type"), id=it.get("id"), url=it.get("url"))
+                results.append(dict(skip_note))
+        payload["undo_results"] = results
+        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2),
+                        encoding="utf-8")
+        ok = sum(1 for r in results
+                 if r.get("ok") and str(r.get("status") or "").startswith("applied"))
+        warn = sum(1 for r in results
+                   if not r.get("ok") and str(r.get("status") or "").startswith("applied"))
+        bad = len(results) - ok - warn
+        return jsonify({"ok": True, "stats": {"ok": ok, "warn": warn, "bad": bad},
+                        "results": results})
+    except Exception as e:
+        return jsonify({"error": core.friendly_error(e)}), 500
+
+
 @app.route("/api/ai-content-inventory", methods=["POST"])
 def ai_content_inventory_api():
     """内容盘点（只读）：主题聚类 + 合并候选 + GSC 漏斗。"""
@@ -1089,6 +1299,39 @@ def ai_content_inventory_api():
                         "merge_candidates": payload["merge_candidates"],
                         "heuristic_dupes": payload["heuristic_dupes"],
                         "errors": payload["errors"]})
+    except Exception as e:
+        return jsonify({"error": core.friendly_error(e)}), 500
+
+
+# ---------- 更新队列（旧文更新闭环：inventory/回填诊断 → 待办清单） ----------
+
+@app.get("/api/update-queue")
+def api_update_queue():
+    """读取旧文更新队列（data/update_queue.json，只读）。"""
+    return jsonify(core.load_update_queue())
+
+
+@app.post("/api/update-queue")
+def api_update_queue_add():
+    """加入更新队列：{items:[{url, reason}]} 或 {url, reason}。"""
+    body = request.get_json(force=True, silent=True) or {}
+    items = body.get("items")
+    if not items and body.get("url"):
+        items = [{"url": body.get("url"), "reason": body.get("reason") or ""}]
+    try:
+        result = core.add_to_update_queue(items)
+        return jsonify({"ok": True, **result})
+    except Exception as e:
+        return jsonify({"error": core.friendly_error(e)}), 500
+
+
+@app.post("/api/update-queue/done")
+def api_update_queue_done():
+    """标记完成：{urls:[...]} 或 {url}。"""
+    body = request.get_json(force=True, silent=True) or {}
+    urls = body.get("urls") or ([body["url"]] if body.get("url") else [])
+    try:
+        return jsonify({"ok": True, **core.mark_queue_done(urls)})
     except Exception as e:
         return jsonify({"error": core.friendly_error(e)}), 500
 
@@ -1214,6 +1457,471 @@ def setup_status():
         return jsonify({"error": core.friendly_error(e)}), 500
 
 
+@app.route("/api/dashboard", methods=["GET"])
+def dashboard():
+    """总览驾驶舱：通道就绪度 + 最近产出 + 下一步建议（状态机）。"""
+    cfg = load_config()
+
+    def _has(*keys):
+        return all(str(cfg.get(k) or "").strip() for k in keys)
+
+    serp_ready = bool(str(cfg.get("serp_provider") or "").strip()) and (
+        str(cfg.get("serper_api_key") or "").strip()
+        or str(cfg.get("serpbase_api_key") or "").strip())
+    channels = [
+        {"name": "SERP 数据源（①采集）", "ready": bool(serp_ready)},
+        {"name": "AI 模型（③生成 / ⑨建议）", "ready": _has("ai_provider")},
+        {"name": "WordPress（④发布）", "ready": _has("wp_url", "wp_user", "wp_app_password")},
+        {"name": "GSC（⑤收录）", "ready": bool(str(cfg.get("gsc_credentials_path") or "").strip()
+                                          or cfg.get("google_oauth_token_path"))},
+        {"name": "WooCommerce（⑩审计）", "ready": _has("wc_consumer_key", "wc_consumer_secret")},
+    ]
+
+    data_dir = DATA_DIR
+    artifacts = {"pipelines": [], "latest_report": None, "scored": [],
+                 "drafts": {}, "published_count": 0}
+    pipe_root = data_dir / "pipeline"
+    if pipe_root.exists():
+        dirs = sorted((d for d in pipe_root.glob("*") if d.is_dir()), reverse=True)[:5]
+        artifacts["pipelines"] = [d.name for d in dirs]
+        if dirs and (dirs[0] / "pipeline_report.md").exists():
+            artifacts["latest_report"] = str(dirs[0] / "pipeline_report.md")
+    try:
+        scored = core.find_scored_candidates()
+    except Exception:
+        scored = []
+    artifacts["scored"] = [{"file": str(p), "mtime": p.stat().st_mtime}
+                           for p in scored[:5]]
+    draft_dir = data_dir / "ai_suggest"
+    if draft_dir.exists():
+        for kind in ("alt", "meta", "inventory"):
+            artifacts["drafts"][kind] = len(list(draft_dir.glob(f"{kind}_*.json")))
+    pu = data_dir / "published_urls.txt"
+    if pu.exists():
+        artifacts["published_count"] = sum(
+            1 for l in pu.read_text(encoding="utf-8").splitlines()
+            if l.strip() and not l.lstrip().startswith("#"))
+
+    actions = []
+    if not serp_ready:
+        actions.append({"label": "配置 SERP 数据源，开始第一次采集", "tab": "config",
+                        "reason": "采集必备，最少只需 provider + 任一 Key"})
+    else:
+        actions.append({"label": "① 采集新一批关键词的 SERP", "tab": "collect",
+                        "reason": "数据源已就绪"})
+    if not _has("ai_provider"):
+        actions.append({"label": "配置 AI 模型（③生成 / ⑨建议需要）", "tab": "config",
+                        "reason": "缺 ai_provider"})
+    if any(artifacts["drafts"].values()):
+        n = sum(artifacts["drafts"].values())
+        actions.append({"label": f"核对并应用 {n} 份 AI 草稿", "tab": "ai",
+                        "reason": "面板内逐条勾选即可写回"})
+    if artifacts["latest_report"]:
+        actions.append({"label": f"查看流水线报告（{artifacts['pipelines'][0]}）",
+                        "tab": "files", "reason": "收录 / 回填结果"})
+    if artifacts["published_count"]:
+        actions.append({"label": "⑤ 收录检查与效果回填", "tab": "index",
+                        "reason": f"已登记 {artifacts['published_count']} 个 URL"})
+
+    counts = {"ready": 0, "missing": 0, "pending": 0, "unknown": 0, "deferred": 0}
+    try:
+        counts = core.setup_status(cfg).get("counts", counts)
+    except Exception:
+        pass
+    return jsonify({"ok": True, "channels": channels, "artifacts": artifacts,
+                    "actions": actions[:4], "setup_counts": counts})
+
+
+@app.route("/api/review-tips", methods=["GET"])
+def review_tips():
+    """从最近一次流水线报告提取「需要人工处理」清单（总控台复盘提示）。"""
+    pipe_root = DATA_DIR / "pipeline"
+    report = None
+    if pipe_root.exists():
+        for d in sorted((d for d in pipe_root.glob("*") if d.is_dir()), reverse=True):
+            rp = d / "pipeline_report.md"
+            if rp.exists():
+                report = rp
+                break
+    if not report:
+        return jsonify({"ok": True, "report": None, "tips": []})
+    txt = report.read_text(encoding="utf-8")
+    section = ""
+    raw = []
+    for line in txt.splitlines():
+        if line.startswith("## "):
+            section = line[3:].strip()
+            continue
+        if "需要人工处理" not in section and not section.startswith("⚠"):
+            continue
+        s = line.strip()
+        if not s:
+            continue
+        if s[0].isdigit() and "." in s[:4]:
+            raw.append(s.split(".", 1)[1].strip())
+        elif s.startswith(("-", "*")):
+            raw.append(s.lstrip("-* ").strip())
+    seen, tips = set(), []
+    for t in raw:
+        if t and t not in seen and len(tips) < 6:
+            seen.add(t)
+            tips.append(t)
+    return jsonify({"ok": True, "report": str(report), "tips": tips})
+
+
+# ---------- 示例模式（免密钥体验：只读演示，写站点操作一律拒绝） ----------
+DEMO_DIR = DATA_DIR / "pipeline" / "manual-demo"
+
+
+@app.route("/api/demo", methods=["GET"])
+def demo_state():
+    return jsonify({"ok": True, "demo": bool(load_config().get("demo_mode"))})
+
+
+@app.route("/api/demo", methods=["POST"])
+def demo_toggle():
+    cfg = load_config()
+    on = bool((request.get_json(force=True, silent=True) or {}).get("on"))
+    cfg["demo_mode"] = on
+    save_config(cfg)
+    return jsonify({"ok": True, "demo": on})
+
+
+def _demo_guard():
+    """示例模式下写站点类操作一律拒绝（防止演示误写真实数据）。"""
+    if load_config().get("demo_mode"):
+        return jsonify({"ok": False, "error": "示例模式已开启：为避免误写真实站点，写回/发布类操作已停用。请先在顶部退出示例模式。"}), 403
+    return None
+
+
+# ---------- GSC OAuth 浏览器授权（免手工 CLI / credentials.json） ----------
+# 流程：配置页点「浏览器授权」→ 后端用 data/google-oauth-client.json 生成
+# 授权 URL（redirect 回本机 5000）→ 用户在新窗口登录 Google 并允许 →
+# callback 用 code 换 token → 写入 data/google-oauth-token.json。
+# 无 request 上下文时的回落值；Web 流程一律用 _gsc_redirect_uri() 动态构造
+GSC_OAUTH_REDIRECT = "http://127.0.0.1:5000/api/gsc/oauth/callback"
+
+
+def _gsc_redirect_uri():
+    """回调地址跟随实际监听端口。
+
+    桌面版在 5000 被占时会自动顺延（如 5001），固定端口的回调会让授权
+    回跳断掉。Google 对 installed（桌面）客户端的 loopback 重定向允许端口
+    可变（http://127.0.0.1:<port>/...），因此按 request.host_url 构造即可；
+    若未来改用 web 类型 OAuth 客户端，需在 Cloud Console 精确注册每个回调。
+    """
+    return request.host_url.rstrip("/") + "/api/gsc/oauth/callback"
+
+
+def _gsc_oauth_client_path(cfg):
+    p = Path(str(cfg.get("gsc_oauth_client_path")
+                 or cfg.get("google_oauth_client_path")
+                 or "data/google-oauth-client.json"))
+    if not p.is_absolute():
+        p = BASE_DIR / p
+    return p
+
+
+# 一次授权覆盖全部 Google 通道；少一个 scope，对应功能会 403（与
+# scripts/google_oauth_setup.py 的 SCOPES 保持一致）。
+GSC_OAUTH_SCOPES = [
+    "https://www.googleapis.com/auth/webmasters",          # GSC 完整（含 sitemap 提交）
+    "https://www.googleapis.com/auth/indexing",            # 请求编入索引
+    "https://www.googleapis.com/auth/analytics.readonly",  # GA4 / UA 报表只读
+]
+
+# PKCE code_verifier 暂存：state -> (时间戳, verifier)。OAuth state 本身
+# 由 Google 原样回传，用它做键即可，不需要 Flask session（避免配置
+# secret_key）。仅驻内存，重启即清空，重新点「浏览器授权」即可。
+_GSC_PKCE_VERIFIERS = {}
+_GSC_PKCE_TTL = 1800  # 秒，过期清理防内存缓慢增长
+
+
+def _pkce_new_verifier():
+    """生成 PKCE code_verifier / code_challenge（S256，base64url 去填充）。"""
+    import base64
+    import hashlib
+    import secrets
+
+    verifier = base64.urlsafe_b64encode(secrets.token_bytes(32)).rstrip(b"=").decode("ascii")
+    challenge = base64.urlsafe_b64encode(
+        hashlib.sha256(verifier.encode("ascii")).digest()
+    ).rstrip(b"=").decode("ascii")
+    return verifier, challenge
+
+
+def _pkce_pop_verifier(state):
+    if not state:
+        return ""
+    now = time.time()
+    for k in [k for k, (ts, _) in _GSC_PKCE_VERIFIERS.items() if now - ts > _GSC_PKCE_TTL]:
+        _GSC_PKCE_VERIFIERS.pop(k, None)
+    entry = _GSC_PKCE_VERIFIERS.pop(state, None)
+    return entry[1] if entry else ""
+
+
+@app.route("/api/gsc/oauth/start", methods=["POST"])
+def gsc_oauth_start():
+    cfg = load_config()
+    client = _gsc_oauth_client_path(cfg)
+    if not client.exists():
+        return jsonify({"ok": False, "error": (
+            f"未找到 OAuth 客户端凭据 {client.name}。请到 Google Cloud → API 和服务 → 凭据 "
+            "→ 创建 OAuth 客户端 ID（类型选「桌面应用」）→ 下载 JSON 放入该文件；"
+            "随后再点「浏览器授权」。")}), 400
+    try:
+        from google_auth_oauthlib.flow import Flow
+
+        verifier, challenge = _pkce_new_verifier()
+        flow = Flow.from_client_secrets_file(
+            str(client),
+            scopes=GSC_OAUTH_SCOPES,
+            redirect_uri=_gsc_redirect_uri())
+        url, state = flow.authorization_url(
+            access_type="offline", prompt="consent",
+            include_granted_scopes="true",
+            code_challenge=challenge,
+            code_challenge_method="S256")
+        _GSC_PKCE_VERIFIERS[state] = (time.time(), verifier)
+        return jsonify({"ok": True, "url": url})
+    except Exception as e:
+        return jsonify({"ok": False, "error": core.friendly_error(e)}), 500
+
+
+@app.route("/api/gsc/oauth/callback")
+def gsc_oauth_callback():
+    from html import escape as _esc
+
+    code = request.args.get("code")
+    err = request.args.get("error")
+    page = lambda ok, msg: (
+        f"<!doctype html><meta charset='utf-8'><body style='font-family:sans-serif;"
+        f"max-width:560px;margin:60px auto;text-align:center'>"
+        f"<h3>{'✓ 授权成功' if ok else '✗ 授权失败'}</h3><p>{_esc(msg)}</p>"
+        f"<p style='color:#888'>可以关闭此页面，回到工具窗口。</p></body>")
+    if err or not code:
+        return page(False, err or "未收到授权码"), 400
+    try:
+        cfg = load_config()
+        client = _gsc_oauth_client_path(cfg)
+        from google_auth_oauthlib.flow import Flow
+
+        # 回传同一 code_verifier，否则 Google 报 invalid_grant: Missing code verifier
+        verifier = _pkce_pop_verifier(request.args.get("state"))
+        flow = Flow.from_client_secrets_file(
+            str(client),
+            scopes=GSC_OAUTH_SCOPES,
+            redirect_uri=_gsc_redirect_uri())
+        flow.fetch_token(code=code, code_verifier=verifier)
+        creds = flow.credentials
+        out = DATA_DIR / "google-oauth-token.json"
+        out.write_text(creds.to_json(), encoding="utf-8")
+        return page(True, f"token 已保存到 {out}")
+    except Exception as e:
+        return page(False, core.friendly_error(e)), 500
+
+
+# ---------- 长任务 Job（进度轮询） ----------
+# Web 端的生成/AI 建议调用从「同步阻塞」改为「提交 job + 前端轮询」，
+# 避免几十秒内按钮只有「运行中…」的黑盒体验。job 存内存，重启即失效（仅用于展示进度）。
+JOBS = {}
+JOB_TTL = 3600  # 秒
+
+
+def _job_new(label):
+    jid = uuid.uuid4().hex[:12]
+    JOBS[jid] = {"id": jid, "label": label, "state": "running",
+                 "progress": 0, "message": "排队中…",
+                 "result": None, "error": None, "ts": time.time()}
+    return jid
+
+
+def _job_update(jid, progress=None, message=None, state=None,
+                result=None, error=None):
+    j = JOBS.get(jid)
+    if not j:
+        return
+    if progress is not None:
+        j["progress"] = max(0, min(100, int(progress)))
+    if message is not None:
+        j["message"] = message
+    if state:
+        j["state"] = state
+    if result is not None:
+        j["result"] = result
+    if error is not None:
+        j["error"] = error
+
+
+def _job_cleanup():
+    now = time.time()
+    for jid in [k for k, v in JOBS.items()
+                if now - v.get("ts", 0) > JOB_TTL]:
+        JOBS.pop(jid, None)
+
+
+def _job_run(jid, fn):
+    def work():
+        try:
+            res = fn(lambda p, m: _job_update(jid, p, m))
+            _job_update(jid, 100, "完成", state="done", result=res)
+        except Exception as e:
+            _job_update(jid, state="failed", error=core.friendly_error(e))
+
+    threading.Thread(target=work, daemon=True).start()
+
+
+@app.route("/api/job/<jid>", methods=["GET"])
+def job_status(jid):
+    _job_cleanup()
+    j = JOBS.get(jid)
+    if not j:
+        return jsonify({"ok": False, "error": "任务不存在或已过期"}), 404
+    return jsonify({"ok": True, **{k: j[k] for k in
+                                  ("id", "label", "state", "progress",
+                                   "message", "result", "error")}})
+
+
+@app.route("/api/generate-async", methods=["POST"])
+def generate_async():
+    cfg = load_config()
+    data = request.get_json(force=True, silent=True) or {}
+    jid = _job_new("文章生成")
+
+    def fn(on_progress):
+        if cfg.get("demo_mode"):
+            on_progress(60, "示例模式：使用预置文章")
+            md = (
+                "# Example Article (Demo Mode)\n\n"
+                "This is a sample draft shown because **demo mode** is ON. "
+                "No AI call was made and nothing was written to any site.\n\n"
+                "## What you would get normally\n\n"
+                "- A 1200–1800 word English article for the Google blog channel, "
+                "with H2 sections, FAQ and CTA;\n"
+                "- Or a short post / answer for Facebook / Reddit / Quora channels.\n\n"
+                "Exit demo mode (top banner) and configure an AI provider to generate real articles.")
+            return {"ok": True, "markdown": md, "file": None,
+                    "channel": data.get("channel") or core.DEFAULT_CHANNEL,
+                    "demo": True}
+        ai = core.resolve_ai_config(cfg)
+        if not ai["api_key"]:
+            raise RuntimeError(f"请先在「配置」页填写 {ai['name']} API Key")
+        on_progress(10, "AI 正在生成文章…")
+        md = core.generate_article(
+            topic=data.get("topic", ""),
+            keyword=data.get("keyword", ""),
+            api_key=ai["api_key"],
+            base_url=ai["base_url"],
+            model=ai["model"],
+            paa_list=data.get("paa_list", []),
+            product_info=data.get("product_info"),
+            channel=data.get("channel") or core.DEFAULT_CHANNEL,
+        )
+        on_progress(90, "保存草稿…")
+        out = DATA_DIR / "article_draft.md"
+        out.write_text(md, encoding="utf-8")
+        return {"ok": True, "markdown": md, "file": out.name,
+                "channel": data.get("channel") or core.DEFAULT_CHANNEL}
+
+    _job_run(jid, fn)
+    return jsonify({"ok": True, "job_id": jid})
+
+
+@app.route("/api/ai-alt-suggest-async", methods=["POST"])
+def ai_alt_suggest_async():
+    cfg = load_config()
+    data = request.get_json(force=True, silent=True) or {}
+    jid = _job_new("alt 建议")
+
+    def fn(on_progress):
+        if cfg.get("demo_mode"):
+            on_progress(60, "示例模式：无预置 alt 数据，返回空汇总")
+            return {"ok": True, "demo": True, "draft": None,
+                    "stats": {"products": 0, "images": 0, "issues": 0,
+                              "suggestions": 0, "errors": 0},
+                    "items": [], "errors": []}
+        payload = ai_suggest.run_alt(
+            cfg, status=data.get("status", "publish"),
+            only_missing=not bool(data.get("all_weak")),
+            limit=int(data.get("limit") or 0),
+            proxies=core.proxy_from_config(cfg),
+            on_progress=on_progress)
+        path = ai_suggest.save_draft("alt", payload)
+        return {"ok": True, "draft": str(path), "stats": payload["stats"],
+                "items": payload["items"], "errors": payload["errors"]}
+
+    _job_run(jid, fn)
+    return jsonify({"ok": True, "job_id": jid})
+
+
+@app.route("/api/ai-meta-suggest-async", methods=["POST"])
+def ai_meta_suggest_async():
+    cfg = load_config()
+    data = request.get_json(force=True, silent=True) or {}
+    types = tuple(t.strip() for t in str(data.get("types") or
+                                          "post,page,product").split(",") if t.strip())
+    jid = _job_new("meta 建议")
+
+    def fn(on_progress):
+        if cfg.get("demo_mode"):
+            on_progress(60, "示例模式：载入预置草稿")
+            p = DEMO_DIR / "meta_demo_draft.json"
+            payload = json.loads(p.read_text(encoding="utf-8"))
+            return {"ok": True, "demo": True, "draft": str(p),
+                    "stats": payload["stats"], "items": payload["items"],
+                    "errors": payload.get("errors") or []}
+        payload = ai_suggest.run_meta(
+            cfg, types=types, limit=int(data.get("limit") or 0),
+            check_html=not bool(data.get("no_html")),
+            proxies=core.proxy_from_config(cfg),
+            on_progress=on_progress)
+        path = ai_suggest.save_draft("meta", payload)
+        return {"ok": True, "draft": str(path), "stats": payload["stats"],
+                "items": payload["items"], "errors": payload["errors"]}
+
+    _job_run(jid, fn)
+    return jsonify({"ok": True, "job_id": jid})
+
+
+@app.route("/api/scored-latest", methods=["GET"])
+def scored_latest():
+    """最新评分表预览：选题/渠道/关键词（解析自来源）/按已填维度重算的得分与优先级。
+
+    用途：②面板展示已评分选题，一键把某行填入③生成（不必手抄 topic/keyword）。
+    """
+    f = core.find_scored_file()
+    if not f:
+        return jsonify({"ok": True, "file": None, "rows": []})
+    import pandas as pd
+    df = pd.read_excel(f)
+    rows = []
+    for i, r in df.iterrows():
+        topic = str(r.get("topic") or "").strip()
+        if not topic:
+            continue
+        src = str(r.get("source") or "")
+        kw = src.split(":", 1)[-1].strip() if ":" in src else ""
+        filled = 0
+        total = 0.0
+        complete = True
+        for name, w in core.SCORE_COLS:
+            v = r.get(name)
+            if isinstance(v, (int, float)) and not pd.isna(v):
+                filled += 1
+                total += float(w) * float(v)
+            else:
+                complete = False
+        rows.append({
+            "i": int(i), "topic": topic,
+            "channel": str(r.get("渠道") or "").strip(),
+            "keyword": kw,
+            "score": round(total, 2) if complete else None,
+            "band": ("P1" if total >= 4 else "P2" if total >= 3 else "P3") if complete else None,
+            "filled": filled, "total": len(core.SCORE_COLS),
+        })
+    return jsonify({"ok": True, "file": str(f), "rows": rows})
+
+
 # ---------- 文件 ----------
 
 @app.route("/api/files", methods=["GET"])
@@ -1232,9 +1940,41 @@ def list_files():
 @app.route("/api/download", methods=["GET"])
 def download():
     name = request.args.get("name", "")
-    if not name or "/" in name or "\\" in name:
+    if not name:
+        return jsonify({"error": "invalid filename"}), 400
+    # 随包手册等文档放在 docs/（只读资源区）；其余一律从可写数据区 data/ 取
+    if name.startswith("docs/"):
+        base = RESOURCE_DIR.resolve()
+        target = (base / name).resolve()
+        if not str(target).startswith(str(base)):
+            return jsonify({"error": "invalid filename"}), 400
+        return send_from_directory(str(base), name, as_attachment=True)
+    if "/" in name or "\\" in name or ".." in name:
         return jsonify({"error": "invalid filename"}), 400
     return send_from_directory(str(DATA_DIR), name, as_attachment=True)
+
+
+@app.route("/api/logs", methods=["GET"])
+def api_logs():
+    """聚合运行日志尾部（app.log / watchdog.log），供「帮助 → 运行日志」查看排障。"""
+    try:
+        n = min(max(int(request.args.get("n", 80) or 80), 10), 500)
+    except ValueError:
+        n = 80
+    out = {}
+    for label, p in (("app", LOG_FILE), ("watchdog", LOG_DIR / "watchdog.log")):
+        entry = {"file": str(p)}
+        try:
+            if p.exists():
+                lines = p.read_text(encoding="utf-8", errors="replace").splitlines()[-n:]
+            else:
+                lines = []
+        except Exception as e:
+            lines = []
+            entry["error"] = str(e)
+        entry["lines"] = lines
+        out[label] = entry
+    return jsonify(out)
 
 
 def _wait_port_free(port, host="127.0.0.1", timeout=20):
@@ -1249,5 +1989,16 @@ def _wait_port_free(port, host="127.0.0.1", timeout=20):
 
 
 if __name__ == "__main__":
-    _wait_port_free(5000)
-    app.run(host="127.0.0.1", port=5000, debug=False)
+    import argparse
+
+    ap = argparse.ArgumentParser(description="AI-SEO工具 Web 服务")
+    ap.add_argument("--port", type=int, default=5000,
+                    help="监听端口（默认 5000；被占用建议改用 desktop.py 自动顺延）")
+    args = ap.parse_args()
+    port = args.port
+    _wait_port_free(port)
+    runtime_paths.write_port_state(port, os.getpid())
+    try:
+        app.run(host="127.0.0.1", port=port, debug=False)
+    finally:
+        runtime_paths.clear_port_state()

@@ -23,3 +23,6 @@ tmp_eval_s1.js
 # PyInstaller 构建产物（不入库）
 build/
 dist/
+
+# spec 构建时生成的随包版本信息（不入库）
+build_info.json
