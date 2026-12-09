@@ -979,18 +979,68 @@ def backfill():
 
 @app.route("/api/request-indexing", methods=["POST"])
 def request_indexing():
-    """请求 Google 收录指定 URL（Indexing API，type=URL_UPDATED）。"""
+    """通知 Google 指定 URL 的状态变化（Indexing API）。
+
+    body 可带 type：URL_UPDATED（默认，请求收录）或 URL_DELETED（通知已删除）。
+    """
     cfg = load_config()
     data = request.get_json(force=True)
     url = (data.get("url") or "").strip()
+    notify_type = (data.get("type") or "URL_UPDATED").strip().upper()
     if not url:
         return jsonify({"error": "缺少 URL"}), 400
     site_url, cred_path, proxies = _gsc_paths(cfg)
     try:
-        result = core.request_indexing(url, cred_path, proxies)
-        return jsonify({"ok": True, "url": url, "result": result})
+        result = core.request_indexing(url, cred_path, proxies, notify_type=notify_type)
+        return jsonify({"ok": True, "url": url, "type": notify_type, "result": result})
     except Exception as e:
         return jsonify({"error": core.friendly_error(e)}), 500
+
+
+@app.route("/api/index-pending", methods=["GET"])
+def index_pending():
+    """最新 GSC 快照里「未收录」的 URL（供批量请求收录，只读）。"""
+    out = []
+    try:
+        pipe = action_queue.latest_pipeline_dir()
+        rep = pipe / "gsc_report.json" if pipe else None
+        if rep and Path(rep).exists():
+            rows = json.loads(Path(rep).read_text(encoding="utf-8"))
+            for r in rows if isinstance(rows, list) else []:
+                label = core._verdict_label(r)
+                u = str(r.get("url") or "").strip()
+                if u and label != "已收录":
+                    out.append({"url": u, "verdict": label})
+    except Exception:
+        pass
+    return jsonify({"ok": True, "urls": out[:30]})
+
+
+@app.route("/api/request-indexing-batch", methods=["POST"])
+def request_indexing_batch():
+    """批量请求收录（逐条调用 Indexing API，返回每条结果；写操作带 demo 守卫）。"""
+    guard = _demo_guard()
+    if guard:
+        return guard
+    cfg = load_config()
+    data = request.get_json(force=True) or {}
+    urls = [str(u).strip() for u in (data.get("urls") or []) if str(u).strip()]
+    notify_type = (data.get("type") or "URL_UPDATED").strip().upper()
+    if not urls:
+        return jsonify({"error": "缺少 urls"}), 400
+    if len(urls) > 30:
+        return jsonify({"error": "单次最多 30 条"}), 400
+    site_url, cred_path, proxies = _gsc_paths(cfg)
+    results = []
+    for u in urls[:30]:
+        try:
+            core.request_indexing(u, cred_path, proxies, notify_type=notify_type)
+            results.append({"url": u, "ok": True})
+        except Exception as e:
+            results.append({"url": u, "ok": False, "error": core.friendly_error(e)})
+    ok = sum(1 for r in results if r["ok"])
+    return jsonify({"ok": True, "total": len(results), "success": ok,
+                    "failed": len(results) - ok, "results": results})
 
 
 # ---------- ⑥ 质量与技术检查（P1） ----------

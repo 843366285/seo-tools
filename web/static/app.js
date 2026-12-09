@@ -5,7 +5,9 @@ const api = async (url, opts) => {
   let data = null;
   try { data = await res.json(); } catch (e) { data = null; }
   if (!res.ok || (data && data.error)) {
-    throw new Error((data && data.error) || `请求失败 (${res.status})`);
+    const err = new Error((data && data.error) || `请求失败 (${res.status})`);
+    err.payload = data;   // 供需要额外字段（如 candidates）的调用方使用
+    throw err;
   }
   return data;
 };
