@@ -124,6 +124,8 @@ Reddit 用户**主动查证**且极度反感营销。写法定式：
 3. **承认边界**：什么情况下这条建议不适用（小单、特殊工艺）。
 4. **披露身份**：涉及自己业务时明说 `Disclosure: I work with a swimwear factory`，不披露一旦被发现账号就废了。
 5. 150–400 词；不堆术语；**除非被问到，否则不贴链接**；选对 subreddit（先看该版规则与近期帖子）。
+6. **三段式回复模板**（回复别人帖子时的固定结构，⑰ 工具按此出草稿）：① 通用专业建议（直接回答，不提品牌）；② 自然带一个 fitfeverwear 的具体细节（如 semi-fixed contoured pads / HYDROCOOL / contoured waist seams），仅当真正相关；③ 客观使用提醒（冷水机洗+晾干 / 修身款内搭厚衣服选大一码）。无链接、无价格、无「dm me」。
+7. **Reddit 原生标题改写标准（F4）**：把 SEO 标题改写成讨论体——去掉「Best/Ultimate Guide/2026」式营销词，改成**问题句或经验陈述句**（`How do I stop…` / `What actually works for…` / 第一人称经历开头），≤ 110 字符，保留核心关键词但读起来像真人发帖。工具输出 JSON `{reddit_title, summary}`，人工采用前必须核对与原文事实一致。
 
 ### Quora（`quora`）
 
@@ -292,6 +294,7 @@ Never publish unchecked AI output.
 
 ## Version
 
+- v0.11 — 2026-12-08 Reddit 渠道标准增补：**F4 原生标题改写标准**（SEO 标题→讨论体，≤110 字符，工具输出 `{reddit_title, summary}` JSON）与**三段式回复模板**（通用建议→一个真实细节→使用提醒，无链接无价格）；由 ⑰ Reddit 增长工具（`reddit_growth.py` / `scripts/20_reddit_ops.py`）承接
 - v0.10 — 2026-11-14 Step 5 增加投放链接纪律（站外必带 UTM、自然搜索与站内互链不加、投放登记台账）；Step 6 增加页面漏斗；渠道对照表补渠道键说明（`facebook` / `facebook-page` 分列）
 - v0.9 — 2026-11-14 新增「数字纪律」（所有渠道通用）：只写能确认的数字，拿不准留 `[confirm: ...]`，禁止把未核实数字泛化成行业常识；Step 4 增加占位符清零检查
 - v0.8 — 2026-11-14 新增「渠道内容标准」（Google 博客 / Facebook 群组·主页 / Reddit / Quora）；③ 生成器与 ⑥ 核查按渠道切换；评分表加「渠道」列与「渠道适配」维度

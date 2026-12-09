@@ -1977,6 +1977,169 @@ def api_logs():
     return jsonify(out)
 
 
+# ---------- ⑰ Reddit 增长（清单/草稿，一律不自动写回站点/发帖） ----------
+
+def _reddit_read_lines(rel):
+    p = Path(rel)
+    if not p.is_absolute():
+        p = DATA_DIR.parent / p
+    return [l.strip() for l in p.read_text(encoding="utf-8").splitlines()
+            if l.strip() and not l.strip().startswith("#")]
+
+
+@app.route("/api/reddit/latest", methods=["GET"])
+def reddit_latest():
+    """列出 data/reddit 下最近产物（新→旧），供面板直接展示。"""
+    def brief(kind):
+        out = []
+        for f in reddit_growth.list_outputs(kind, limit=5):
+            try:
+                d = json.loads(Path(f).read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            stats = d.get("stats") or {}
+            out.append({"file": Path(f).name, "path": str(f),
+                        "generated_at": d.get("generated_at", ""),
+                        "kind": d.get("kind", ""), "stats": stats,
+                        "items": (d.get("items") or [])[:30]})
+        return out
+    journal_urls = []
+    try:
+        pu = _reddit_read_lines("data/published_urls.txt")
+        journal_urls = [u for u in pu if "/journal/" in u][:5]
+    except OSError:
+        pass
+    return jsonify({"ok": True, "prospects": brief("prospects_"),
+                    "titles": brief("reddit_titles_"), "replies": brief("reddit_replies_"),
+                    "audits": brief("citation_audit_"),
+                    "post_drafts": brief("reddit_post_draft_"),
+                    "journal_urls": journal_urls})
+
+
+@app.route("/api/reddit/prospects", methods=["POST"])
+def reddit_prospects_api():
+    cfg = load_config()
+    data = request.get_json(force=True, silent=True) or {}
+    jid = _job_new("Reddit 候选帖采集")
+
+    def fn(on_progress):
+        if cfg.get("demo_mode"):
+            return {"ok": True, "demo": True, "draft": None,
+                    "stats": {"raw": 0, "unique": 0, "relevant": 0,
+                              "kept": 0, "errors": 0},
+                    "items": []}
+        qlist = None
+        if data.get("queries_file"):
+            qlist = _reddit_read_lines(data["queries_file"])
+        payload = reddit_growth.run_prospects(
+            cfg, queries=qlist, limit=int(data.get("limit") or 30),
+            proxies=core.proxy_from_config(cfg), on_progress=on_progress)
+        path = reddit_growth.save_json("prospects", payload)
+        return {"ok": True, "draft": str(path), "stats": payload["stats"],
+                "items": payload["items"][:30], "errors": payload["errors"]}
+
+    _job_run(jid, fn)
+    return jsonify({"ok": True, "job_id": jid})
+
+
+@app.route("/api/reddit/titles", methods=["POST"])
+def reddit_titles_api():
+    cfg = load_config()
+    data = request.get_json(force=True, silent=True) or {}
+    jid = _job_new("Reddit 标题改写")
+
+    def fn(on_progress):
+        if cfg.get("demo_mode"):
+            return {"ok": True, "demo": True, "draft": None,
+                    "stats": {"urls": 0, "ok": 0, "errors": 0}, "items": []}
+        urls = []
+        if data.get("urls"):
+            # 面板传入多行 textarea：每行一条 URL（忽略空行与 # 注释）
+            urls = [l.strip() for l in str(data["urls"]).splitlines()
+                    if l.strip() and not l.strip().startswith("#")]
+        elif data.get("urls_file"):
+            urls = _reddit_read_lines(data["urls_file"])
+        else:
+            urls = _reddit_read_lines("data/published_urls.txt")
+        payload = reddit_growth.run_title_rewrites(
+            cfg, urls, limit=int(data.get("limit") or 0),
+            proxies=core.proxy_from_config(cfg), on_progress=on_progress)
+        path = reddit_growth.save_json("reddit_titles", payload)
+        return {"ok": True, "draft": str(path), "stats": payload["stats"],
+                "items": payload["items"], "errors": payload["errors"]}
+
+    _job_run(jid, fn)
+    return jsonify({"ok": True, "job_id": jid})
+
+
+@app.route("/api/reddit/reply", methods=["POST"])
+def reddit_reply_api():
+    cfg = load_config()
+    data = request.get_json(force=True, silent=True) or {}
+    src = data.get("prospects_file") or ""
+    p = Path(src)
+    if not p.is_absolute():
+        p = DATA_DIR.parent / src
+    jid = _job_new("Reddit 回复草稿")
+
+    def fn(on_progress):
+        if cfg.get("demo_mode"):
+            return {"ok": True, "demo": True, "draft": None, "items": []}
+        d = json.loads(p.read_text(encoding="utf-8"))
+        payload = reddit_growth.run_reply_drafts(
+            cfg, d.get("items") or [], top_n=int(data.get("top") or 3))
+        path = reddit_growth.save_json("reddit_replies", payload)
+        return {"ok": True, "draft": str(path), "items": payload["items"]}
+
+    _job_run(jid, fn)
+    return jsonify({"ok": True, "job_id": jid})
+
+
+@app.route("/api/reddit/post-draft", methods=["POST"])
+def reddit_post_draft_api():
+    cfg = load_config()
+    data = request.get_json(force=True, silent=True) or {}
+    jid = _job_new("Reddit 首帖草稿")
+
+    def fn(on_progress):
+        if cfg.get("demo_mode"):
+            return {"ok": True, "demo": True, "draft": None, "post": {}}
+        draft = reddit_growth.build_post_draft(
+            cfg, data.get("source", ""), subreddit=data.get("subreddit", ""),
+            mode=data.get("mode") or "link", campaign=data.get("campaign", ""),
+            proxies=core.proxy_from_config(cfg))
+        if data.get("register"):
+            try:
+                reddit_growth.register_post_draft(draft, status="待发")
+                draft["registered"] = True
+            except Exception as e:
+                draft["registered"] = False
+                draft["register_error"] = core.friendly_error(e)
+        path = reddit_growth.save_json("reddit_post_draft", draft)
+        return {"ok": True, "draft": str(path), "post": draft}
+
+    _job_run(jid, fn)
+    return jsonify({"ok": True, "job_id": jid})
+
+
+@app.route("/api/reddit/audit", methods=["POST"])
+def reddit_audit_api():
+    cfg = load_config()
+    data = request.get_json(force=True, silent=True) or {}
+    urls = _reddit_read_lines(data.get("urls_file") or "data/published_urls.txt")
+    jid = _job_new("引用审计")
+
+    def fn(on_progress):
+        payload = reddit_growth.audit_citations(
+            urls, proxies=core.proxy_from_config(cfg))
+        path = reddit_growth.save_json("citation_audit", payload)
+        return {"ok": True, "draft": str(path), "stats": payload["stats"],
+                "items": payload["items"]}
+
+    _job_run(jid, fn)
+    return jsonify({"ok": True, "job_id": jid})
+
+
 def _wait_port_free(port, host="127.0.0.1", timeout=20):
     """热重启时旧进程可能还没释放端口，稍等片刻再绑定。"""
     deadline = time.time() + timeout

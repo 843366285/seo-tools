@@ -49,6 +49,7 @@ document.querySelectorAll(".tab").forEach((btn) => {
     if (btn.dataset.tab === "placements") loadPlacements();
     if (btn.dataset.tab === "dash") loadDashboard();
     if (btn.dataset.tab === "scoring") loadScoredTable();
+    if (btn.dataset.tab === "reddit" && window.loadReddit) window.loadReddit();
   });
 });
 

@@ -14,12 +14,14 @@ API Key 来源（按顺序）：
 """
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import core  # noqa: E402
 import ai_suggest  # noqa: E402
+import reddit_growth  # noqa: E402
 
 from mcp.server.fastmcp import FastMCP  # noqa: E402
 
@@ -543,6 +545,127 @@ def ai_content_inventory(urls_file: str = "data/published_urls.txt",
         "merge_candidates": payload["merge_candidates"][:10],
         "heuristic_dupes": payload["heuristic_dupes"][:10],
         "errors": payload["errors"][:5],
+    }
+
+
+@mcp.tool()
+def reddit_prospects(limit: int = 20, queries: str = "",
+                     playbook: bool = False, subreddits: str = "",
+                     max_age_days: int = 0) -> dict:
+    """⑰ Reddit 截流候选：按内置/自定义检索式采集 Reddit 公开帖并按优先级排序。
+
+    queries 逗号或换行分隔的自定义检索式；留空用内置清单（站点 SOP 的 4 条 + 品牌词变体）。
+    playbook=True 改用版面手册定向检索式（截图①）；subreddits 可只跑指定版面。
+    max_age_days>0 只保留最近 N 天内发布/仍可回复的帖。
+    只读采集（消耗 SERP 额度）；结果存 data/reddit/prospects_*.json。
+    """
+    cfg = _load_cfg()
+    qlist = [q.strip() for q in re.split(r"[,，\\n]", queries) if q.strip()] or None
+    subs = [s.strip() for s in subreddits.split(",") if s.strip()]
+    if (playbook or subs) and not qlist:
+        qlist = reddit_growth.playbook_queries(subs or None)
+    payload = reddit_growth.run_prospects(
+        cfg, queries=qlist, limit=int(limit), max_age_days=int(max_age_days),
+        proxies=core.proxy_from_config(cfg))
+    path = reddit_growth.save_json("prospects", payload)
+    return {
+        "draft": str(path),
+        "stats": payload["stats"],
+        "items": [{
+            "rank": it.get("rank"), "title": (it.get("title") or "")[:120],
+            "url": it.get("url"), "subreddit": it.get("subreddit"),
+            "points": it.get("points"), "comments": it.get("comments"),
+            "age_hint": it.get("age_hint"), "score": it.get("score"),
+            "playbook": bool(reddit_growth.playbook_for(it.get("subreddit"))),
+        } for it in payload["items"][:20]],
+        "errors": payload["errors"][:5],
+        "note": "仅公开帖清单；回复/发布均为草稿，人工核查后再操作。",
+    }
+
+
+@mcp.tool()
+def reddit_title_suggest(url: str = "", urls_file: str = "data/published_urls.txt",
+                         limit: int = 3) -> dict:
+    """⑰ AI 把已发布页 SEO 标题改写成 Reddit 原生讨论体标题 + 摘要（只出草稿）。
+
+    url 优先；否则读 urls_file（默认已发布 URL 清单）。需要 config.json 的 AI API Key。
+    结果存 data/reddit/reddit_titles_*.json，不写回任何站点。
+    """
+    cfg = _load_cfg()
+    if url:
+        urls = [url]
+    else:
+        p = Path(urls_file)
+        if not p.is_absolute():
+            p = core.BASE_DIR / p
+        urls = [l.strip() for l in p.read_text(encoding="utf-8").splitlines()
+                if l.strip() and not l.strip().startswith("#")]
+    payload = reddit_growth.run_title_rewrites(
+        cfg, urls, limit=int(limit),
+        proxies=core.proxy_from_config(cfg))
+    path = reddit_growth.save_json("reddit_titles", payload)
+    return {
+        "draft": str(path),
+        "stats": payload["stats"],
+        "items": payload["items"][:10],
+        "errors": payload["errors"][:5],
+        "note": "仅为建议稿；用于人工复制到 Reddit 个人页/相关版面。",
+    }
+
+
+@mcp.tool()
+def reddit_spider_checklist(redo: bool = False,
+                            urls_file: str = "data/published_urls.txt") -> dict:
+    """⑰ 引蜘蛛闭环（截图④）：扫台账「已发」的 Reddit 帖，生成三件套清单。
+
+    ① 站内文章内链/Reddit Embed ② GSC 请求收录 URL（人工提交）③ X/Pinterest 同步文案。
+    备注含 [spider-done] 的行默认跳过；结果存 data/reddit/spider_checklist_*.json。
+    """
+    payload = reddit_growth.build_spider_checklist(urls_file=urls_file, redo=redo)
+    path = reddit_growth.save_json("spider_checklist", payload)
+    return {
+        "draft": str(path),
+        "stats": payload["stats"],
+        "items": [{
+            "topic": it["topic"][:90],
+            "reddit_post": it["reddit_post"],
+            "matched_article": it["matched_article"],
+            "wp_embed_block": it["actions"]["wp_embed_block"],
+            "gsc_urls": it["actions"]["gsc_request_indexing"]["urls"],
+            "x_copy": [c for c in it["actions"]["x_copy"] if c],
+            "pinterest": it["actions"]["pinterest"],
+        } for it in payload["items"][:10]],
+        "note": "全部为草稿/清单：人工执行并核查；GSC 收录走人工流程。",
+    }
+
+
+@mcp.tool()
+def fb_group_roster() -> dict:
+    """⑰ Facebook 群组名录（截图②）：群名/人群/打法/推广日。只读。"""
+    data = reddit_growth.load_fb_groups()
+    return {"updated_at": data.get("updated_at", ""), "source": data.get("source", ""),
+            "groups": data.get("groups") or []}
+
+
+@mcp.tool()
+def fb_group_draft(group: str, source: str) -> dict:
+    """⑰ 生成一篇 Facebook 群组帖草稿（80-200 词，正文不带链接）。
+
+    group 见 fb_group_roster；source = 文章 URL / 本地 md / 一句主题。
+    需要 config.json 的 AI API Key；结果存 data/reddit/fb_group_draft_*.json，不写回站点。
+    """
+    cfg = _load_cfg()
+    draft = reddit_growth.fb_group_draft(
+        cfg, group, source, proxies=core.proxy_from_config(cfg))
+    path = reddit_growth.save_json("fb_group_draft", draft)
+    return {
+        "draft": str(path),
+        "group": draft["group"],
+        "promo_day": draft.get("promo_day", ""),
+        "post_body": draft["post_body"],
+        "first_comment": draft.get("first_comment", ""),
+        "lint": draft["lint"],
+        "note": draft["note"],
     }
 
 

@@ -43,6 +43,7 @@
   <button class="tab" data-tab="files">⑦ 文件</button>
   <button class="tab" data-tab="placements">⑧ 渠道投放</button>
   <button class="tab" data-tab="ai">⑨ AI 建议</button>
+  <button class="tab" data-tab="reddit">🚀 Reddit 增长</button>
   <button class="tab" data-tab="config">⚙ 配置</button>
 </nav>
 </div>
@@ -530,6 +531,60 @@ How do I know if swimwear is chlorine resistant?"></textarea></label>
     </div>
   </section>
 
+  <!-- 🚀 Reddit 增长 -->
+  <section id="tab-reddit" class="panel">
+    <div class="card">
+      <h2>🚀 Reddit 增长 <span class="tag">⑰ 草稿优先</span></h2>
+      <p class="hint">按站点《Reddit 双向反哺 SOP》执行：<b>找活跃帖 → AI 改写标题 / 起草回复 → 人工发布</b>。本面板只出清单与草稿，绝不自动发帖、不写回站点；发布一律人工复制到 Reddit 个人页或相关版面。</p>
+      <div id="reddit-summary" class="result"></div>
+    </div>
+
+    <div class="card">
+      <h2>① 截流候选清单</h2>
+      <p class="hint">用 <code>site:reddit.com</code> 检索式采集 Google 索引里的公开帖，按「近期 + 可讨论 + 问题型」排序，已滤掉与产品无关的帖子。票数/评论数只在 Google 摘要能解析到时展示（拿不到留空，不编造）。</p>
+      <div class="row">
+        <label>保留条数<input id="rd-limit" type="number" value="30" min="5" max="80"></label>
+        <button id="btn-rd-prospects" class="primary" type="button">采集候选帖</button>
+        <button id="btn-rd-reply" type="button" disabled>对前 3 条起草回复</button>
+      </div>
+      <div id="rd-prospects-result" class="result"></div>
+    </div>
+
+    <div class="card">
+      <h2>② AI 标题改写</h2>
+<p class="hint">把已发布文章的 SEO 标题改写成 Reddit 原生讨论体（≤120 字符、无 ALL CAPS/emoji），并生成摘要备用。建议只对 Journal 文章运行，<a href="#" id="rd-title-fill-journal">批量填入最新 5 篇 Journal 文章</a>（当前只找到 Journal 首页则说明暂无子文章）。</p>
+<div class="row">
+<label class="grow">文章 URL（每行一条；留空则用 published_urls.txt）<textarea id="rd-title-url" rows="3" style="width:100%" placeholder="https://www.fitfeverwear.com/journal/..."></textarea></label>
+<label>条数上限<input id="rd-title-limit" type="number" value="5" min="0"></label>
+<button id="btn-rd-titles" class="primary" type="button">改写标题</button>
+</div>
+      <div id="rd-titles-result" class="result"></div>
+    </div>
+
+    <div class="card">
+      <h2>③ 首帖草稿（默认干跑）</h2>
+      <p class="hint">输入文章 URL，生成 Reddit 首帖标题 + 正文草稿；可勾选登记到「⑧ 渠道投放」台账（状态=待发）。<b>不会真的发帖</b>；真实提交需 CLI <code>--submit</code> 与自建 App 凭据（尚未实测）。</p>
+      <div class="row">
+        <label class="grow">来源文章 URL / md<input id="rd-post-source" placeholder="https://www.fitfeverwear.com/journal/..."></label>
+        <label>目标版面<input id="rd-post-sub" value="fitfeverwear"></label>
+        <label>UTM campaign<input id="rd-post-campaign" placeholder="journal-slug"></label>
+        <label><input id="rd-post-register" type="checkbox"> 登记台账</label>
+        <button id="btn-rd-post" class="primary" type="button">生成草稿</button>
+      </div>
+      <div id="rd-post-result" class="result"></div>
+    </div>
+
+    <div class="card">
+      <h2>④ 引用审计</h2>
+      <p class="hint">检查已发布文章是否落实内容标准要求的「第 1 屏真实来源引用」。只做标记存在性检查，不判断内容真实性。</p>
+      <div class="row">
+        <label class="grow">URL 清单文件<input id="rd-audit-file" value="data/published_urls.txt"></label>
+        <button id="btn-rd-audit" type="button">开始审计</button>
+      </div>
+      <div id="rd-audit-result" class="result"></div>
+    </div>
+  </section>
+
 </main>
 
 <footer class="footer">
@@ -548,5 +603,6 @@ How do I know if swimwear is chlorine resistant?"></textarea></label>
 </div>
 
 <script src="{{ url_for('static', filename='app.js', v=v) }}"></script>
+<script src="{{ url_for('static', filename='reddit.js', v=v) }}"></script>
 </body>
 </html>
