@@ -2047,9 +2047,15 @@ async function openHelp() {
 
 $("btn-help").addEventListener("click", openHelp);
 
-// ---------- 🧭 流程图：新窗口打开「操作全景」HTML（截图同款矢量排版） ----------
+// ---------- 🧭 流程图：页内弹窗展示「操作全景」HTML（不再开新标签） ----------
 $("btn-flow").addEventListener("click", () => {
-window.open("/manual/assets/pipeline-flow.html", "_blank");
+  const html = `<div style="margin:-6px -4px -8px;">
+    <iframe src="/manual/assets/pipeline-flow.html" title="操作全景图"
+      style="width:100%;height:76vh;border:0;border-radius:10px;background:#fff;"></iframe>
+  </div>`;
+  showModal("🧭 操作全景 · 五步流水线", html, null, { okLabel: "关闭" });
+  const card = $("modal-mask").querySelector(".modal");
+  if (card) card.classList.add("flow-wide");
 });
 
 // ---------- ⑤+ 页面漏斗（GSC，不依赖 GA4） ----------
@@ -2252,7 +2258,7 @@ function closeModal() {
   modalOkHandler = null;
   $("modal-mask").classList.remove("on");
   const card = $("modal-mask").querySelector(".modal");
-  if (card) card.classList.remove("wide");
+  if (card) card.classList.remove("wide", "flow-wide");
   $("modal-body").classList.remove("scroll");
 }
 
