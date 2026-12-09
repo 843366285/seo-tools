@@ -116,11 +116,11 @@ body {
 /* 标签页 */
 .tabs {
   background: #fff;
-  padding: 0 28px;
+  padding: 6px 28px 0;
   display: flex;
-  gap: 4px;
+  flex-wrap: wrap;
+  gap: 2px 4px;
   border-bottom: 1px solid var(--border);
-  overflow-x: auto;
 }
 .tab {
   background: none;

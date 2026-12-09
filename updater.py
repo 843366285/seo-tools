@@ -24,6 +24,11 @@ BRANCH = os.environ.get("SEO_UPDATE_BRANCH", "main")
 FETCH_TIMEOUT = 120
 MERGE_TIMEOUT = 60
 
+# Windows 下给子进程加 CREATE_NO_WINDOW：GUI 程序（打包 exe）fork git/cmd 等
+# 控制台程序时不再分配/弹出控制台窗口（Win11 默认控制台宿主为 Windows Terminal，
+# 会激活 WT 生成会话残窗，表现为「双击后一直冒黑窗」）。非 Windows 恒为 0。
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
 
 def _git(args, timeout=60):
     """执行 git 命令，返回 (returncode, output)。"""
@@ -39,6 +44,7 @@ def _git(args, timeout=60):
             errors="replace",
             timeout=timeout,
             env=env,
+            creationflags=_NO_WINDOW,
         )
     except FileNotFoundError:
         return 127, "未找到 git 命令，请先安装 Git for Windows"
@@ -63,7 +69,7 @@ def is_git_repo():
     return (BASE_DIR / ".git").exists()
 
 
-def local_version():
+def _local_version_uncached():
     """当前版本信息（git 不可用时读随包 build_info.json，仍失败才返回占位值）。"""
     code, out = _git(["rev-parse", "HEAD"])
     if code != 0:
@@ -95,6 +101,20 @@ def local_version():
         "branch": branch.strip() or BRANCH,
         "dirty": bool(status.strip()),
     }
+
+
+# exe 内每次调用 local_version 都会 fork 数个 git 子进程（未隐藏窗口时即黑窗来源）；
+# 打包态版本信息天然稳定，缓存一次即可。源码模式不缓存，保证开发期实时。
+_VERSION_CACHE = []
+
+
+def local_version():
+    if runtime_paths.is_frozen() and _VERSION_CACHE:
+        return dict(_VERSION_CACHE[0])
+    info = _local_version_uncached()
+    if runtime_paths.is_frozen() and not _VERSION_CACHE:
+        _VERSION_CACHE.append(info)
+    return info
 
 
 def remote_url():
@@ -280,5 +300,5 @@ def _spawn_and_exit():
         cmd = [exe] + argv[1:]
     # 只有新进程确实拉起成功才退出旧进程；否则保留旧进程继续提供服务，
     # 避免出现「新的没起来、旧的也没了」的真空状态。
-    subprocess.Popen(cmd, close_fds=True)
+    subprocess.Popen(cmd, close_fds=True, creationflags=_NO_WINDOW)
     os._exit(0)
