@@ -469,6 +469,7 @@ button.mini-btn { padding: 2px 8px; font-size: 12px; }
 
 /* 弹窗里的三项详情 */
 .modal.wide { width: min(720px, 92vw); }
+.modal.flow-wide { width: min(1260px, 96vw); }
 .modal-body.scroll { max-height: 60vh; overflow: auto; word-break: normal; overflow-wrap: anywhere; }
 .setup-body {
   display: grid;
