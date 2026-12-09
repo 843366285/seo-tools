@@ -7,8 +7,8 @@ from pathlib import Path
 from PyInstaller.utils.hooks import collect_all
 
 # 随包版本信息：spec 每次构建生成 build_info.json（exe 内 updater.local_version()
-# 的 frozen 分支读取它，健康检查 API 显示「v1.1.0」）。
-APP_VERSION = "1.1.0"
+# 的 frozen 分支读取它，健康检查 API 显示「v1.2.0」）。
+APP_VERSION = "1.2.0"
 # PyInstaller 执行 spec 时不定义 __file__，用其注入的 SPECPATH（spec 所在目录）
 try:
     _SPEC_DIR = Path(SPECPATH)  # noqa: F821
@@ -40,9 +40,10 @@ _build_info = {
 datas = [
     ('web', 'web'),
     ('templates', 'templates'),
-    ('config.example.json', '.'),
-    ('build_info.json', '.'),
-    ('docs/*.docx', 'docs'),
+('config.example.json', '.'),
+('build_info.json', '.'),
+('docs/*.docx', 'docs'),
+('docs/manual', 'docs/manual'),
 ]
 binaries = []
 hiddenimports = ['runtime_paths', 'googleapiclient.discovery', 'google.oauth2.credentials', 'google.auth.transport.requests', 'google_auth_oauthlib.flow']

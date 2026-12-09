@@ -5,7 +5,9 @@ const api = async (url, opts) => {
   let data = null;
   try { data = await res.json(); } catch (e) { data = null; }
   if (!res.ok || (data && data.error)) {
-    throw new Error((data && data.error) || `请求失败 (${res.status})`);
+    const err = new Error((data && data.error) || `请求失败 (${res.status})`);
+    err.payload = data;   // 供需要额外字段（如 candidates）的调用方使用
+    throw err;
   }
   return data;
 };
@@ -45,10 +47,12 @@ document.querySelectorAll(".tab").forEach((btn) => {
     document.querySelectorAll(".panel").forEach((p) => p.classList.remove("active"));
     btn.classList.add("active");
     $("tab-" + btn.dataset.tab).classList.add("active");
-    if (btn.dataset.tab === "files") loadFiles();
+    if (btn.dataset.tab === "files") { loadFiles(); loadBindings(); }
+    if (btn.dataset.tab === "review") loadReviewBoard();
     if (btn.dataset.tab === "placements") loadPlacements();
     if (btn.dataset.tab === "dash") loadDashboard();
     if (btn.dataset.tab === "scoring") loadScoredTable();
+    if (btn.dataset.tab === "reddit" && window.loadReddit) window.loadReddit();
   });
 });
 
@@ -1965,9 +1969,22 @@ $("btn-check-update").addEventListener("click", checkUpdate);
 // ---------- ❓ 帮助：手册直达 + 运行日志 ----------
 const HELP_DOCS = [
   {
-    name: "AI-SEO工具 操作手册",
-    file: "docs/fitfeverwear-seo-tool-操作手册.docx",
-    desc: "从启动、配置向导到采集→评分→生成→发布→收录的完整操作流程（含截图）。",
+    name: "🚀 首次搭建指南（小白 30 分钟跑通）",
+    file: "docs/首次搭建指南.docx",
+    desc: "第一次使用？按这份从零把工具跑起来并接入 MCP：装环境→填密钥→启动面板→接 AI 客户端→自检清单。",
+  },
+  {
+    name: "🖼 操作全景图（五步流水线 · HTML）",
+    url: "/manual/assets/pipeline-flow.html",
+    desc: "截图同款矢量排版：主流程五步 + 效果回填飞轮 + 智能化支撑；点开即看、任意缩放不糊。",
+  },
+  {
+    name: "AI-SEO工具 操作手册（最新·含截图/流程图）",
+    files: [
+      { label: "⬇ 下载 Word 版（docx）", file: "docs/fitfeverwear-seo-tool-操作手册.docx" },
+      { label: "⬇ 查看 Markdown 源版", file: "docs/manual/操作手册.md" },
+    ],
+    desc: "面向使用者的完整说明：真实界面截图 + 操作流程图 + AI 海报，逐 Tab 操作步骤与排障速查；内容一致，按需选 Word 打印版或 md 源版。",
   },
   {
     name: "MCP-Server 安装与使用手册",
@@ -1981,15 +1998,18 @@ function helpDocUrl(file) {
 }
 
 async function openHelp() {
-  const links = HELP_DOCS.map(
-    (d) => `<div class="help-doc">
+  const links = HELP_DOCS.map((d) => {
+    const btns = (d.files || [{ file: d.file, url: d.url }])
+      .map((f) => `<a class="small" href="${f.url || helpDocUrl(f.file)}" target="_blank" rel="noopener">${escapeHtml(f.label || "⬇ 下载/打开手册")}</a>`)
+      .join(" &nbsp; ");
+    return `<div class="help-doc">
       <p><b>${escapeHtml(d.name)}</b><br><span class="hint">${escapeHtml(d.desc)}</span></p>
-      <a class="small" href="${helpDocUrl(d.file)}" target="_blank" rel="noopener">⬇ 下载/打开手册</a>
-    </div>`
-  ).join("");
+      ${btns}
+    </div>`;
+  }).join("");
   showModal(
     "帮助中心",
-    `<p>第一次使用？建议按顺序：<b>① 配置向导</b>（⚙ 配置页顶部）→ <b>② 操作手册</b>过一遍主流程。</p>
+    `<p>第一次使用？建议按顺序：<b>① 🚀 首次搭建指南</b>（把工具 + AI 助手接通）→ <b>② 配置向导</b>（⚙ 配置页顶部）→ <b>③ 操作手册</b>过一遍主流程。</p>
      ${links}
      <p class="hint">手册同时存放在项目 <code>docs/</code> 目录；GSC 凭据重建、关键词研究等其他手册也在其中。</p>
      <h4 style="margin:14px 0 6px">运行日志</h4>
@@ -2026,6 +2046,11 @@ async function openHelp() {
 }
 
 $("btn-help").addEventListener("click", openHelp);
+
+// ---------- 🧭 流程图：新窗口打开「操作全景」HTML（截图同款矢量排版） ----------
+$("btn-flow").addEventListener("click", () => {
+window.open("/manual/assets/pipeline-flow.html", "_blank");
+});
 
 // ---------- ⑤+ 页面漏斗（GSC，不依赖 GA4） ----------
 $("btn-funnel").addEventListener("click", async () => {
@@ -2364,6 +2389,7 @@ async function loadDashboard() {
     rows.push(`<p class="setup-line"><b>已发布 URL</b> <span class="k">${A.published_count || 0} 条（⑤收录检查用）</span></p>`);
     $("dash-artifacts").innerHTML = rows.join("");
     loadReviewTips();
+    loadActionQueue();
   } catch (e) {
     boxC.innerHTML = `<p class="hint">总览加载失败：${escapeHtml(e.message)}</p>`;
   }
@@ -2405,6 +2431,679 @@ async function loadReviewTips() {
     box.innerHTML = `<p class="hint">复盘提示加载失败：${escapeHtml(e.message)}</p>`;
   }
 }
+
+// ---------- 🎯 行动队列（统一待办流） ----------
+const LV_LABELS = { p0: "P0", p1: "P1", info: "提示" };
+
+function renderActions(box, acts, opts) {
+  opts = opts || {};
+  const refresh = opts.refresh || loadActionQueue;
+  const emptyHint = opts.emptyHint
+    || "✅ 没有待处理事项。AI 草稿、更新队列、基线问题、收录异常、流水线待办都会自动汇到这里。";
+  if (!acts.length) {
+    box.innerHTML = `<p class="hint">${emptyHint}</p>`;
+    return;
+  }
+  box.innerHTML = acts.map((a) => {
+      const btns = [];
+      if (a.op === "jump") {
+        btns.push(`<button class="mini-btn goto-tab" data-tab="${escapeHtml(a.tab || "")}">去处理 →</button>`);
+      } else if (a.op === "run") {
+        btns.push(`<button class="mini-btn run-action" data-id="${a.id}" data-title="${escapeHtml(a.title)}" data-impact="${escapeHtml(a.impact || "")}">⚡ 执行</button>`);
+      }
+      btns.push(`<button class="mini-btn ghost hide-action" data-id="${a.id}">不再显示</button>`);
+      return `<div class="action-row lv-${a.level}">
+        <div class="action-main">
+          <div class="action-title"><span class="lv-badge">${LV_LABELS[a.level] || escapeHtml(a.level)}</span>${escapeHtml(a.title)}</div>
+          ${a.detail ? `<div class="hint">${escapeHtml(a.detail)}</div>` : ""}
+          ${a.impact && a.op === "run" ? `<div class="hint warn-text">⚠ ${escapeHtml(a.impact)}</div>` : ""}
+        </div>
+        <div class="action-btns">${btns.join("")}</div>
+      </div>`;
+  }).join("");
+  box.querySelectorAll("button.goto-tab").forEach((b) => b.addEventListener("click", () => {
+    const tab = document.querySelector(`.tab[data-tab="${b.dataset.tab}"]`);
+    if (tab) tab.click();
+  }));
+  box.querySelectorAll("button.run-action").forEach((b) => b.addEventListener("click", () => {
+    showModal(`执行：${b.dataset.title}`,
+      `<p>${escapeHtml(b.dataset.impact || "该操作会立即生效，执行后此事项将不再显示。")}</p>`,
+      false, {
+        okLabel: "⚡ 确认执行",
+        onOk: async () => {
+          try {
+            const r = await post("/api/actions/run", { id: b.dataset.id });
+            closeModal();
+            const res = r.result || {};
+            showModal("✅ 已执行",
+              `<p class="hint" style="white-space:pre-wrap">${escapeHtml(JSON.stringify(res, null, 2))}</p><p>事项已标记完成，关闭后队列自动刷新。</p>`,
+              true, { onOk: () => { closeModal(); refresh(); } });
+          } catch (e) {
+            closeModal();
+            showModal("执行失败", `<p class="warn-text">${escapeHtml(e.message)}</p>`, false);
+          }
+        },
+      });
+  }));
+  box.querySelectorAll("button.hide-action").forEach((b) => b.addEventListener("click", async () => {
+    try {
+      await post("/api/actions/done", { id: b.dataset.id });
+      refresh();
+    } catch (e) { /* 隐藏失败不阻塞其余事项 */ }
+  }));
+}
+
+async function loadActionQueue() {
+  const box = $("dash-queue");
+  if (!box) return;
+  try {
+    const d = await api("/api/actions");
+    const acts = d.actions || [];
+    const cnt = $("dash-queue-count");
+    if (cnt) cnt.textContent = acts.length ? `${acts.length} 条待处理` : "已清空";
+    renderActions(box, acts);
+  } catch (e) {
+    box.innerHTML = `<p class="hint">行动队列加载失败：${escapeHtml(e.message)}</p>`;
+  }
+}
+
+// ---------- ✅ 一键复核台 ----------
+async function loadReviewBoard() {
+  const sumBox = $("review-summary"), actBox = $("review-actions"),
+        pagesBox = $("review-pages"), watchBox = $("review-watched"),
+        miscBox = $("review-misc");
+  if (!sumBox) return;
+  let d;
+  try {
+    d = await api("/api/review-board");
+  } catch (e) {
+    sumBox.innerHTML = `<p class="msg-err">复核台加载失败：${escapeHtml(e.message)}</p>`;
+    return;
+  }
+  const s = d.summary || {};
+  const chip = (label, n, cls) => `<span class="chip ${cls || ""}">${escapeHtml(label)} <b>${Number(n) || 0}</b></span>`;
+  sumBox.innerHTML = [
+    chip("P0 严重", s.p0, "chip-p0"),
+    chip("P1 重要", s.p1, "chip-p1"),
+    chip("提示", s.info, "chip-info"),
+    chip("待处理页面", s.issue_pages, "chip-warn"),
+    chip("待绑定URL", s.pending_bindings),
+    chip("旧文更新", s.open_updates),
+    chip("AI草稿", s.drafts_total),
+    chip("关注页面", s.watched_pages),
+  ].join("");
+
+  const acts = d.actions || [];
+  const acnt = $("review-actions-count");
+  if (acnt) acnt.textContent = acts.length ? `${acts.length} 条` : "0 条";
+  renderActions(actBox, acts, { refresh: loadReviewBoard });
+
+  // 待处理页面（按 URL 归并）
+  const pcnt = $("review-pages-count");
+  const pages = d.pages || [];
+  if (pcnt) pcnt.textContent = pages.length ? `${pages.length} 个` : "0 个";
+  if (!pages.length) {
+    pagesBox.innerHTML = '<p class="hint">🎉 没有待处理页面。</p>';
+  } else {
+    const srcMap = { index: "收录", update_queue: "旧文更新", merge: "合并候选" };
+    let html = "";
+    for (const p of pages) {
+      const short = (p.url || "").replace(/^https?:\/\/(www\.)?/, "");
+      const issues = (p.issues || []).map(it =>
+        `<div class="page-issue"><span class="src-tag src-${escapeHtml(it.source)}">${escapeHtml(srcMap[it.source] || it.source)}</span>${escapeHtml(it.label)}${it.detail ? `<span class="hint"> · ${escapeHtml(it.detail)}</span>` : ""}</div>`).join("");
+      html += `<div class="page-card"><div class="page-url" title="${escapeHtml(p.url)}">${escapeHtml(short)}</div>${issues}</div>`;
+    }
+    pagesBox.innerHTML = html;
+  }
+
+  // 关注页面效果快照（评分表「已发布URL」行）
+  const wcnt = $("review-watched-count");
+  const watched = d.watched || [];
+  if (wcnt) wcnt.textContent = watched.length ? `${watched.length} 个` : "0 个";
+  if (!watched.length) {
+    watchBox.innerHTML = '<p class="hint">暂无已绑定页面。到「⑦ 文件 → 效果回填」绑定后，这里会显示效果快照。</p>';
+  } else {
+    let html = '<table class="watch-table"><tr><th>页面</th><th>选题</th><th>收录</th><th>排名</th><th>展示</th><th>点击</th><th>历史表现</th><th>修正</th></tr>';
+    const num = (v) => (v === null || v === undefined || v === "") ? "—" : escapeHtml(String(v));
+    for (const w of watched) {
+      const short = (w.url || "").replace(/^https?:\/\/(www\.)?/, "");
+      html += `<tr><td title="${escapeHtml(w.url)}">${escapeHtml(short)}</td><td>${escapeHtml(w.topic || "")}</td><td>${escapeHtml(w.verdict || "—")}</td><td>${num(w.position)}</td><td>${num(w.impressions)}</td><td>${num(w.clicks)}</td><td>${escapeHtml(w.perf_tip || "—")}</td><td>${num(w.adj)}</td></tr>`;
+    }
+    watchBox.innerHTML = html + "</table>";
+  }
+
+  // 其余待办计数
+  const drafts = d.drafts || {};
+  const bp = d.bindings_pending || {};
+  const labels = { meta: "Meta 描述", alt: "ALT 文本", inventory: "内链清单" };
+  const dq = [];
+  for (const k of ["meta", "alt", "inventory"]) {
+    const o = drafts[k];
+    if (o && o.count) dq.push(`${labels[k]} ${o.count} 条（最新 ${o.latest || "-"}）`);
+  }
+  miscBox.innerHTML =
+    `<p class="hint">待绑定 URL：<b>${bp.total || 0}</b> 个（到「⑦ 文件」处理，功能页等无需绑定的可点「忽略」）。</p>` +
+    (dq.length
+      ? `<p class="hint">AI 草稿待应用：${dq.join("；")}（到「⑨ AI 建议」处理）。</p>`
+      : '<p class="hint">AI 草稿已全部应用。</p>');
+}
+
+// ---------- 选题↔已发布URL 绑定（效果回填的数据前提） ----------
+// ---------- 待绑定噪音一键忽略（分类预览 + 人工勾选确认） ----------
+function updateBatchBtn(box) {
+  const btn = $("bind-ignore-selected");
+  if (!btn) return;
+  const n = box.querySelectorAll(".batch-cb:checked").length;
+  btn.textContent = `忽略已选（${n}）`;
+  btn.disabled = !n;
+}
+
+function renderBindBatch(box, items) {
+  if (!items.length) {
+    box.innerHTML = "";
+    return;
+  }
+  const groups = {};
+  for (const it of items) (groups[it.kind] = groups[it.kind] || []).push(it);
+  let html = `<div class="batch-ignore">
+    <p class="hint">以下 <b>${items.length}</b> 个待绑定 URL 疑似<b>功能页 / 聚合分类页</b>（本就不需要绑定）。默认全选，确认后一键忽略；拿不准可取消勾选，之后随时能在下方「已忽略」区恢复。</p>`;
+  for (const kind of Object.keys(groups)) {
+    html += `<div class="batch-group"><label class="batch-all"><input type="checkbox" class="batch-checkall" checked> <b>${escapeHtml(kind)}</b>（${groups[kind].length}）</label>`;
+    for (const it of groups[kind]) {
+      const short = it.url.replace(/^https?:\/\/(www\.)?/, "");
+      html += `<label class="batch-row"><input type="checkbox" class="batch-cb" data-url="${escapeHtml(it.url)}" data-kind="${escapeHtml(it.kind)}" checked><span title="${escapeHtml(it.url)}">${escapeHtml(short)}</span></label>`;
+    }
+    html += `</div>`;
+  }
+  html += `<button class="mini-btn primary" id="bind-ignore-selected">忽略已选（${items.length}）</button></div>`;
+  box.innerHTML = html;
+  box.querySelectorAll(".batch-checkall").forEach(cb => cb.addEventListener("change", () => {
+    cb.closest(".batch-group").querySelectorAll(".batch-cb").forEach(x => { x.checked = cb.checked; });
+    updateBatchBtn(box);
+  }));
+  box.querySelectorAll(".batch-cb").forEach(cb => cb.addEventListener("change", () => updateBatchBtn(box)));
+  const go = $("bind-ignore-selected");
+  if (go) go.addEventListener("click", async () => {
+    const sel = [...box.querySelectorAll(".batch-cb:checked")].map(x => ({
+      url: x.dataset.url, reason: `${x.dataset.kind}（无需绑定）`,
+    }));
+    if (!sel.length) return;
+    try {
+      const r = await post("/api/bindings/ignore-batch", { items: sel });
+      showModal("✅ 已忽略",
+        `<p class="hint">本次新增 ${(r.added || []).length} 条，跳过 ${(r.skipped || []).length} 条。关闭后列表自动刷新。</p>`,
+        true, { onOk: () => { closeModal(); loadBindings(); } });
+    } catch (e) {
+      showModal("批量忽略失败", `<p class="warn-text">${escapeHtml(e.message)}</p>`, false);
+    }
+  });
+  updateBatchBtn(box);
+}
+
+async function loadBindings() {
+  const pend = $("bindings-pending"), list = $("bindings-list"), ign = $("bindings-ignored"),
+        batch = $("bindings-batch");
+  try {
+    const [d, pv] = await Promise.all([
+      api("/api/bindings"), api("/api/bindings/ignore-preview"),
+    ]);
+    if (batch) renderBindBatch(batch, pv.items || []);
+    if (!d.pending.urls.length) {
+      pend.innerHTML = '<p class="hint">🎉 没有待绑定的 URL——published_urls 里的页面都已对应到评分表选题行（或已忽略）。</p>';
+    } else {
+      let html = `<p class="hint">以下 <b>${d.pending.total}</b> 个已发布 URL 还没对应到评分表选题行。输入该文章对应的<b>选题关键词</b>（能在评分表选题列里搜到的词）再点「绑定」；<b>不输关键词直接点「绑定」</b>会按页面真实标题给出智能推荐候选，点一行即可绑。若该页<b>本就不需要绑</b>（功能页、聚合页等），点「忽略」。</p>`;
+      for (const u of d.pending.urls) {
+        const short = u.replace(/^https?:\/\/(www\.)?/, "");
+        html += `<div class="bind-row">
+          <span class="bind-url" title="${escapeHtml(u)}">${escapeHtml(short)}</span>
+          <input class="bind-kw grow" placeholder="选题关键词，如：sports bra running" data-url="${escapeHtml(u)}">
+          <button class="mini-btn bind-go">绑定</button>
+          <button class="mini-btn ghost bind-ignore" data-url="${escapeHtml(u)}">忽略</button>
+        </div>`;
+      }
+      pend.innerHTML = html;
+      pend.querySelectorAll(".bind-go").forEach(btn => btn.addEventListener("click", () => {
+        const input = btn.parentElement.querySelector(".bind-kw");
+        bindGo(input.dataset.url, input.value);
+      }));
+      pend.querySelectorAll(".bind-ignore").forEach(btn => btn.addEventListener("click", async () => {
+        try {
+          await post("/api/bindings/ignore", { url: btn.dataset.url, reason: "无需绑定" });
+          loadBindings();
+        } catch (e) {
+          showModal("忽略失败", `<p class="warn-text">${escapeHtml(e.message)}</p>`, false);
+        }
+      }));
+    }
+    if (!d.bindings.length) {
+      list.innerHTML = '<p class="hint">暂无绑定记录。</p>';
+    } else {
+      let html = "<table><tr><th>已发布URL</th><th>对应选题</th><th>绑定时间</th><th></th></tr>";
+      for (const b of d.bindings) {
+        const short = (b.url || "").replace(/^https?:\/\/(www\.)?/, "");
+        html += `<tr><td title="${escapeHtml(b.url || "")}">${escapeHtml(short)}</td>
+          <td>${escapeHtml(b.topic || "")}</td><td>${escapeHtml(b.bound_at || "")}</td>
+          <td><button class="mini-btn ghost bind-rm" data-url="${escapeHtml(b.url || "")}">解绑</button></td></tr>`;
+      }
+      list.innerHTML = html + "</table>";
+      list.querySelectorAll(".bind-rm").forEach(btn => btn.addEventListener("click", async () => {
+        try {
+          await post("/api/bindings/unbind", { url: btn.dataset.url });
+          loadBindings();
+        } catch (e) {
+          showModal("解绑失败", `<p class="warn-text">${escapeHtml(e.message)}</p>`, false);
+        }
+      }));
+    }
+    if (ign) {
+      const items = d.ignores || [];
+      if (!items.length) {
+        ign.innerHTML = "";
+      } else {
+        let ih = `<p class="hint">已忽略 <b>${items.length}</b> 个 URL（不参与待绑定统计）：</p>
+          <table class="watch-table"><tr><th>URL</th><th>原因</th><th>时间</th><th></th></tr>`;
+        for (const it of items) {
+          const short = (it.url || "").replace(/^https?:\/\/(www\.)?/, "");
+          ih += `<tr><td title="${escapeHtml(it.url || "")}">${escapeHtml(short)}</td><td>${escapeHtml(it.reason || "-")}</td><td>${escapeHtml(it.ignored_at || "-")}</td>
+            <td><button class="mini-btn ghost bind-unignore" data-url="${escapeHtml(it.url || "")}">恢复</button></td></tr>`;
+        }
+        ign.innerHTML = ih + "</table>";
+        ign.querySelectorAll(".bind-unignore").forEach(btn => btn.addEventListener("click", async () => {
+          try {
+            await post("/api/bindings/unignore", { url: btn.dataset.url });
+            loadBindings();
+          } catch (e) {
+            showModal("恢复失败", `<p class="warn-text">${escapeHtml(e.message)}</p>`, false);
+          }
+        }));
+      }
+    }
+  } catch (e) {
+    pend.innerHTML = `<p class="msg-err">加载失败：${escapeHtml(e.message)}</p>`;
+  }
+}
+
+async function bindGo(url, kw) {
+  if ((kw || "").trim()) return doBind(url, { keyword: kw.trim() });
+  // 空关键词：按真实页面标题智能推荐候选行，人点一下即可绑定（仍不自动写表）
+  let sug = null;
+  try { sug = await api(`/api/bindings/suggest?url=${encodeURIComponent(url)}`); } catch (e) { /* 推荐失败降级提示 */ }
+  const cands = (sug && sug.candidates) || [];
+  if (!cands.length) {
+    showModal("输入选题关键词",
+      `<p class="hint">该页暂无智能推荐候选（可能未收录标题或选题词差异过大）。请手动输入能在评分表「选题」列搜到的词，例如：<b>sports bra running</b>。</p>`,
+      false);
+    return;
+  }
+  const short = url.replace(/^https?:\/\/(www\.)?/, "");
+  let html = `<p class="hint">按页面标题「${escapeHtml(sug.title || "")}」智能匹配出 ${cands.length} 个候选，点「选这行」即绑定（确认后才写评分表）：</p>`;
+  for (const c of cands) {
+    html += `<div class="bind-cand">
+      <button class="mini-btn cand-pick-sug" data-file="${escapeHtml(c.file)}" data-row="${c.row}">选这行</button>
+      <span>${escapeHtml(c.topic)}<br><small>${escapeHtml(String(c.file).split(/[\\/]/).slice(-2).join("/"))} · 第 ${c.row} 行 · 重合词 ${c.overlap}</small></span>
+    </div>`;
+  }
+  showModal("智能推荐绑定：" + short, html, false, { hideOk: true, cancelLabel: "取消" });
+  $("modal-body").querySelectorAll(".cand-pick-sug").forEach(btn => btn.addEventListener("click", () => {
+    closeModal();
+    doBind(url, { file: btn.dataset.file, row: Number(btn.dataset.row) });
+  }));
+}
+
+async function doBind(url, payload) {
+  try {
+    const r = await post("/api/bindings/bind", Object.assign({ url }, payload));
+    showModal("✅ 绑定成功",
+      `<p>已把 <b>${escapeHtml(r.hit.topic)}</b> 与 ${escapeHtml(url)} 绑定，并写入评分表「已发布URL」列${r.written ? "" : "（写入未成功，请检查文件权限）"}。</p><p class="hint">之后每次⑤+ 效果回填都会自动对齐这一行。</p>`,
+      true, { onOk: () => { closeModal(); loadBindings(); } });
+  } catch (e) {
+    const cands = e.payload && e.payload.candidates;
+    if (cands && cands.length) {
+      let html = `<p>关键词命中多行，请确认是下面哪一条：</p>`;
+      for (const c of cands) {
+        html += `<div class="bind-cand">
+          <button class="mini-btn cand-pick" data-file="${escapeHtml(c.file)}" data-row="${c.row}">选这行</button>
+          <span>${escapeHtml(c.topic)}<br><small>${escapeHtml(c.file.split(/[\\/]/).slice(-2).join("/"))} · 第 ${c.row} 行</small></span>
+        </div>`;
+      }
+      showModal("确认对应哪一行", html, false, { hideOk: true, cancelLabel: "取消" });
+      $("modal-body").querySelectorAll(".cand-pick").forEach(btn => btn.addEventListener("click", () => {
+        closeModal();
+        doBind(url, { file: btn.dataset.file, row: Number(btn.dataset.row) });
+      }));
+    } else {
+      showModal("绑定失败", `<p class="warn-text">${escapeHtml(e.message)}</p>`, false);
+    }
+  }
+}
+
+// ---------- 🤖 AI 评分预填 ----------
+let scoreDraftsCache = [];
+async function loadScoreDrafts() {
+  const box = $("score-draft-box");
+  try {
+    const d = await api("/api/score-drafts");
+    scoreDraftsCache = d.drafts || [];
+    if (!scoreDraftsCache.length) {
+      box.innerHTML = '<p class="hint">暂无评分建议草稿。点「生成评分建议」起草。</p>';
+      return;
+    }
+    let html = '<table class="draft"><tr><th>草稿</th><th>时间</th><th>建议行</th><th></th></tr>';
+    for (const dr of scoreDraftsCache) {
+      html += `<tr><td>${escapeHtml(dr.name)}</td><td>${escapeHtml(dr.generated_at || "")}</td>` +
+        `<td>${dr.suggested}/${dr.total}</td>` +
+        `<td><button class="small score-draft-view" data-path="${escapeHtml(dr.path)}">查看并应用</button></td></tr>`;
+    }
+    box.innerHTML = html + "</table>";
+    box.querySelectorAll(".score-draft-view").forEach(b =>
+      b.addEventListener("click", () => viewScoreDraft(b.dataset.path)));
+  } catch (e) {
+    box.innerHTML = `<p class="msg-err">${escapeHtml(e.message)}</p>`;
+  }
+}
+
+function viewScoreDraft(path) {
+  const dr = scoreDraftsCache.find(x => x.path === path);
+  if (!dr) return;
+  let rows = "";
+  for (const it of dr.items) {
+    const dims = Object.entries(it.scores || {}).map(([k, v]) => `${escapeHtml(k)} ${v}`).join(" · ");
+    rows += `<tr><td>${it.row}</td><td>${escapeHtml(it.topic)}</td><td class="k">${dims}</td><td>${escapeHtml(it.reason || "")}</td></tr>`;
+  }
+  showModal(`评分建议草稿：${dr.name}`,
+    `<p class="hint">共 ${dr.items.length} 条；「应用空白项」只填空单元格，已有分数不动。目标表：${escapeHtml(String(dr.file || "").split(/[\\/]/).pop())}</p>
+     <table class="draft"><tr><th>行</th><th>选题</th><th>建议分</th><th>理由</th></tr>${rows}</table>`,
+    false, { okLabel: "应用空白项",
+             onOk: async () => { closeModal(); await applyScoreDraft(path); } });
+}
+
+async function applyScoreDraft(path) {
+  try {
+    const r = await post("/api/score-suggest/apply", { draft: path });
+    showModal("✅ 已写入",
+      `<p class="hint">写入 ${r.written} 格，跳过已填 ${r.skipped} 格。关闭后评分表自动刷新。</p>`,
+      true, { onOk: () => { closeModal(); loadScoredTable(); loadScoreDrafts(); } });
+  } catch (e) {
+    showModal("应用失败", `<p class="warn-text">${escapeHtml(e.message)}</p>`, false);
+  }
+}
+
+$("btn-score-suggest")?.addEventListener("click", () => {
+  const btn = $("btn-score-suggest"), out = $("score-sugg-result");
+  postJob("/api/score-suggest", {
+    limit: Number($("score-sugg-limit").value) || 10,
+    all: $("score-sugg-all").checked,
+  }, btn, "起草中…").then(d => {
+    out.innerHTML = `<p class="msg-ok">✓ 已起草 ${d.suggested}/${d.total_candidates} 行 → ${escapeHtml(d.draft)}</p>`;
+    loadScoreDrafts();
+  }).catch(e => {
+    out.innerHTML = `<p class="msg-err">✗ ${escapeHtml(e.message)}</p>`;
+  });
+});
+$("btn-score-drafts")?.addEventListener("click", loadScoreDrafts);
+
+// ---------- 📮 批量请求收录 ----------
+function updateIndexBatchBtn() {
+  const btn = $("btn-index-batch");
+  if (!btn) return;
+  const n = document.querySelectorAll("#index-pending-box .idx-cb:checked").length;
+  btn.disabled = !n;
+  btn.textContent = `提交已选（${n}）`;
+}
+
+async function loadIndexPending() {
+  const box = $("index-pending-box"), out = $("index-batch-result");
+  out.innerHTML = "";
+  box.innerHTML = '<p class="hint">加载中…</p>';
+  try {
+    const d = await api("/api/index-pending");
+    const urls = d.urls || [];
+    if (!urls.length) {
+      box.innerHTML = '<p class="hint">🎉 最新 GSC 快照里没有未收录 URL。</p>';
+      updateIndexBatchBtn();
+      return;
+    }
+    let html = `<p class="hint">未收录 ${urls.length} 条（默认全选）：</p>`;
+    for (const it of urls) {
+      const short = it.url.replace(/^https?:\/\/(www\.)?/, "");
+      html += `<label class="batch-row"><input type="checkbox" class="idx-cb" data-url="${escapeHtml(it.url)}" checked>` +
+        `<span title="${escapeHtml(it.url)}">${escapeHtml(short)}</span><span class="tag">${escapeHtml(it.verdict)}</span></label>`;
+    }
+    box.innerHTML = html;
+    box.querySelectorAll(".idx-cb").forEach(cb => cb.addEventListener("change", updateIndexBatchBtn));
+    updateIndexBatchBtn();
+  } catch (e) {
+    box.innerHTML = `<p class="msg-err">加载失败：${escapeHtml(e.message)}</p>`;
+  }
+}
+
+$("btn-index-pending")?.addEventListener("click", loadIndexPending);
+$("btn-index-batch")?.addEventListener("click", async () => {
+  const btn = $("btn-index-batch"), out = $("index-batch-result");
+  const urls = [...document.querySelectorAll("#index-pending-box .idx-cb:checked")]
+    .map(x => x.dataset.url);
+  if (!urls.length) return;
+  try {
+    const r = await post("/api/request-indexing-batch", { urls });
+    const fails = (r.results || []).filter(x => !x.ok)
+      .map(x => `<div>${escapeHtml(x.url)} — ${escapeHtml(x.error || "失败")}</div>`).join("");
+    out.innerHTML = `<p class="msg-ok">✓ 成功 ${r.success}/${r.total}${r.failed ? `，失败 ${r.failed}` : ""}</p>` + fails;
+    loadIndexPending();
+  } catch (e) {
+    out.innerHTML = `<p class="msg-err">✗ ${escapeHtml(e.message)}</p>`;
+  }
+});
+
+// ---------- 🔁 旧文更新工作台 ----------
+async function loadUpdateQueue() {
+  const box = $("update-queue-box");
+  try {
+    const q = await api("/api/update-queue");
+    const pend = (q || []).filter(x => !x.done);
+    if (!pend.length) {
+      box.innerHTML = '<p class="hint">更新队列是空的。⑨ inventory 的合并候选、GSC 诊断会自动入队；也可点下方「历史修订稿」看已完成的工作。</p>';
+      return;
+    }
+    let html = `<p class="hint">待处理 ${pend.length} 条：</p>`;
+    for (const it of pend) {
+      const short = String(it.url || "").replace(/^https?:\/\/(www\.)?/, "");
+      html += `<div class="bind-row">
+        <span class="bind-url" title="${escapeHtml(it.url || "")}">${escapeHtml(short)}</span>
+        <span class="bind-kw grow" title="${escapeHtml(it.reason || "")}">${escapeHtml(it.reason || "（无原因）")}</span>
+        <button class="mini-btn upd-gen" data-url="${escapeHtml(it.url || "")}" data-reason="${escapeHtml(it.reason || "")}">生成AI修订稿</button>
+        <button class="mini-btn ghost upd-done" data-url="${escapeHtml(it.url || "")}">完成</button>
+      </div>`;
+    }
+    box.innerHTML = html;
+    box.querySelectorAll(".upd-gen").forEach(b => b.addEventListener("click", async () => {
+      const btn = b;
+      btn.disabled = true; btn.textContent = "拉取+起草中…";
+      try {
+        const r = await post("/api/update-draft", { url: b.dataset.url, reason: b.dataset.reason });
+        $("update-result").innerHTML = `<p class="msg-ok">✓ 修订稿已起草（${escapeHtml(r.draft.created_at)}），原文 ${r.draft.original_html_len} 字符。到下方「历史修订稿」核对后存为 WP 草稿。</p>`;
+        loadUpdateDrafts();
+      } catch (e) {
+        $("update-result").innerHTML = `<p class="msg-err">✗ ${escapeHtml(e.message)}</p>`;
+      } finally {
+        btn.disabled = false; btn.textContent = "生成AI修订稿";
+      }
+    }));
+    box.querySelectorAll(".upd-done").forEach(b => b.addEventListener("click", async () => {
+      try {
+        await post("/api/update-queue/done", { url: b.dataset.url });
+        loadUpdateQueue();
+      } catch (e) {
+        $("update-result").innerHTML = `<p class="msg-err">✗ ${escapeHtml(e.message)}</p>`;
+      }
+    }));
+  } catch (e) {
+    box.innerHTML = `<p class="msg-err">加载失败：${escapeHtml(e.message)}</p>`;
+  }
+}
+
+let updateDraftsCache = [];
+async function loadUpdateDrafts() {
+  const box = $("update-draft-box");
+  try {
+    const d = await api("/api/update-drafts");
+    updateDraftsCache = d.drafts || [];
+    if (!updateDraftsCache.length) {
+      box.innerHTML = '<p class="hint">暂无修订稿。</p>';
+      return;
+    }
+    let html = '<table class="draft"><tr><th>时间</th><th>页面</th><th></th></tr>';
+    for (const dr of updateDraftsCache) {
+      const short = String(dr.url || "").replace(/^https?:\/\/(www\.)?/, "");
+      html += `<tr><td>${escapeHtml(dr.created_at)}</td><td title="${escapeHtml(dr.url)}">${escapeHtml(short)}</td>
+        <td><button class="small upd-view" data-path="${escapeHtml(dr.path)}">核对</button></td></tr>`;
+    }
+    box.innerHTML = html + "</table>";
+    box.querySelectorAll(".upd-view").forEach(b => b.addEventListener("click", () => viewUpdateDraft(b.dataset.path)));
+  } catch (e) {
+    box.innerHTML = `<p class="msg-err">${escapeHtml(e.message)}</p>`;
+  }
+}
+
+async function viewUpdateDraft(path) {
+  try {
+    const d = await api(`/api/update-draft/view?path=${encodeURIComponent(path)}`);
+    showModal(`核对修订稿：${d.title || d.url}`,
+      `<p class="hint">原文 ${d.original_html_len || 0} 字符 · 起草于 ${escapeHtml(d.created_at)}。请通读；确认后点「存为 WP 草稿」（写回原条目 status=draft，不直接发布）。</p>
+       <pre class="upd-preview">${escapeHtml(d.draft_md || "")}</pre>`,
+      false, { okLabel: "存为 WP 草稿",
+               onOk: async () => {
+                 try {
+                   const r = await post("/api/update-draft/publish", { draft: path });
+                   closeModal();
+                   showModal("✅ 已存为草稿",
+                     `<p class="hint">已在 WordPress 写回原条目（ID ${r.id}，status=draft）。请到 WP 后台最终审核后再发布。</p>`,
+                     true, { onOk: () => { closeModal(); loadUpdateDrafts(); } });
+                 } catch (e) {
+                   closeModal();
+                   showModal("写回失败", `<p class="warn-text">${escapeHtml(e.message)}</p>`, false);
+                 }
+               } });
+  } catch (e) {
+    showModal("打开失败", `<p class="warn-text">${escapeHtml(e.message)}</p>`, false);
+  }
+}
+
+$("btn-update-queue")?.addEventListener("click", loadUpdateQueue);
+$("btn-update-drafts")?.addEventListener("click", loadUpdateDrafts);
+
+// ---------- 🚀 一键成稿 ----------
+let genCandsCache = [];
+async function loadGenCandidates() {
+  const box = $("gen-cands-box"), out = $("gen-assist-result");
+  out.innerHTML = "";
+  box.innerHTML = '<p class="hint">加载中…</p>';
+  try {
+    const d = await api("/api/gen-candidates");
+    genCandsCache = d.candidates || [];
+    if (!genCandsCache.length) {
+      box.innerHTML = '<p class="hint">评分表里没有「未发布」选题了。可先去①/②补充候选。</p>';
+      updateGenRunBtn();
+      return;
+    }
+    let html = `<p class="hint">可成稿候选 ${genCandsCache.length} 条（默认全选，按加权得分排序）：</p>`;
+    for (const it of genCandsCache) {
+      const score = it.score === null ? "—" : it.score;
+      const pr = it.priority || "—";
+      html += `<label class="batch-row"><input type="checkbox" class="gen-cb" data-idx="${it.row}" checked>` +
+        `<span><span class="tag">${escapeHtml(String(pr))}</span> ${escapeHtml(it.topic)}` +
+        `<br><small>${escapeHtml(String(it.file).split(/[\\/]/).pop())}#${it.row} · ${escapeHtml(it.channel)} · 加权 ${escapeHtml(score)}${it.keyword ? " · kw: " + escapeHtml(it.keyword) : ""}</small></span></label>`;
+    }
+    box.innerHTML = html;
+    box.querySelectorAll(".gen-cb").forEach(cb => cb.addEventListener("change", updateGenRunBtn));
+    updateGenRunBtn();
+  } catch (e) {
+    box.innerHTML = `<p class="msg-err">加载失败：${escapeHtml(e.message)}</p>`;
+  }
+}
+function updateGenRunBtn() {
+  const btn = $("btn-gen-run");
+  if (!btn) return;
+  const n = document.querySelectorAll("#gen-cands-box .gen-cb:checked").length;
+  btn.disabled = !n;
+  btn.textContent = `批量成稿（${n}）`;
+}
+
+async function loadGenDrafts() {
+  const box = $("gen-draft-box");
+  try {
+    const d = await api("/api/gen-drafts/list");
+    const drafts = d.drafts || [];
+    if (!drafts.length) { box.innerHTML = '<p class="hint">暂无历史成稿。</p>'; return; }
+    let html = '<table class="draft"><tr><th>时间</th><th>选题</th><th>字数</th><th></th></tr>';
+    for (const dr of drafts) {
+      html += `<tr><td>${escapeHtml(dr.created_at)}</td><td>${escapeHtml(dr.topic)}</td><td>${dr.chars || 0}</td>` +
+        `<td><button class="small gen-view" data-path="${escapeHtml(dr.meta)}">核对并存草稿</button></td></tr>`;
+    }
+    box.innerHTML = html + "</table>";
+    box.querySelectorAll(".gen-view").forEach(b => b.addEventListener("click", () => viewGenDraft(b.dataset.path)));
+  } catch (e) {
+    box.innerHTML = `<p class="msg-err">${escapeHtml(e.message)}</p>`;
+  }
+}
+
+async function viewGenDraft(metaPath) {
+  try {
+    const d = await api(`/api/gen-draft/view?path=${encodeURIComponent(metaPath)}`);
+    showModal(`成稿核对：${d.topic}`,
+      `<p class="hint">来源 ${escapeHtml(d.source || "")} · ${escapeHtml(d.channel)} · ${d.chars} 字符 · ${escapeHtml(d.created_at)}。通读并自行修正事实后，点「存为 WP 草稿」（不直接发布）。</p>
+       <pre class="upd-preview">${escapeHtml(d.markdown || "")}</pre>`,
+      false, { okLabel: "存为 WP 草稿",
+               onOk: async () => {
+                 try {
+                   const r = await post("/api/gen-draft/publish", { draft: metaPath });
+                   closeModal();
+                   showModal("✅ 已存为草稿",
+                     `<p class="hint">WordPress 草稿已创建（ID ${r.id}，${escapeHtml(r.link || "")}）。请到后台终审后再正式发布。</p>`,
+                     true, { onOk: () => { closeModal(); loadGenDrafts(); } });
+                 } catch (e) {
+                   closeModal();
+                   showModal("写回失败", `<p class="warn-text">${escapeHtml(e.message)}</p>`, false);
+                 }
+               } });
+  } catch (e) {
+    showModal("打开失败", `<p class="warn-text">${escapeHtml(e.message)}</p>`, false);
+  }
+}
+
+$("btn-gen-cands")?.addEventListener("click", loadGenCandidates);
+$("btn-gen-draft-list")?.addEventListener("click", loadGenDrafts);
+$("btn-gen-run")?.addEventListener("click", async () => {
+  const out = $("gen-assist-result");
+  const idxs = new Set([...document.querySelectorAll("#gen-cands-box .gen-cb:checked")].map(x => Number(x.dataset.idx)));
+  const rows = genCandsCache.filter(c => idxs.has(c.row)).slice(0, 20);
+  if (!rows.length) return;
+  out.innerHTML = `<p class="msg">⏳ AI 成稿中（${rows.length} 篇，每篇约需 20–60 秒）…</p>`;
+  try {
+    const r = await post("/api/gen-drafts", { items: rows });
+    out.innerHTML = `<p class="msg-ok">✓ 成功 ${r.generated}/${rows.length} 篇；失败 ${r.failed} 篇。到下方「历史成稿」核对。</p>` +
+      (r.errors || []).map(e => `<p class="msg-err">✗ ${escapeHtml(e.topic || "")} — ${escapeHtml(e.error)}</p>`).join("");
+    loadGenDrafts();
+    loadGenCandidates();
+  } catch (e) {
+    out.innerHTML = `<p class="msg-err">✗ ${escapeHtml(e.message)}</p>`;
+  }
+});
+
+// ---------- 🔄 一键同步站点清单 ----------
+$("btn-sync-published")?.addEventListener("click", async () => {
+  const out = $("sync-published-result");
+  out.innerHTML = '<p class="msg">⏳ 正在从 sitemap 拉取并回填…</p>';
+  try {
+    const r = await post("/api/sync-published", { backfill: $("sync-backfill").checked });
+    if (!r.ok) throw new Error(r.error || "同步失败");
+    const bf = r.backfill && r.backfill.written !== undefined
+      ? `回填空白URL ${r.backfill.written} 格 / ${r.backfill.tables} 张表` : "未回填";
+    out.innerHTML = `<p class="msg-ok">✓ 新增 URL ${r.added ?? 0} 条，清单共 ${r.total_now ?? "?"} 条；${escapeHtml(bf)}</p>`;
+    loadBindings();
+  } catch (e) {
+    out.innerHTML = `<p class="msg-err">✗ ${escapeHtml(e.message)}</p>`;
+  }
+});
 
 // ---------- 示例模式 ----------
 async function loadDemoBanner() {

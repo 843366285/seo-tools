@@ -14,6 +14,9 @@ __pycache__/
 # 文档只保留对外交付的 docx；docs 下的 md 文档不入库（本地保留）
 docs/**
 !docs/*.docx
+# 例外：/manual 只读页依赖的操作手册与截图需入库
+!docs/manual/
+!docs/manual/**
 
 # 运行时状态与临时资产：agent 任务注册表 / 主题安装包 / 临时调试脚本
 .box-agent/

@@ -54,6 +54,31 @@ SCORE_COLS = [
 
 # Step 6 回 Tracking：发布后 7 天 / 14 天回填，用于把结果反馈回选题评分
 TRACKING_COLS = ["已发布URL", "收录?", "排名", "展示次数", "点击次数", "询盘数"]
+# 历史表现两列：⑤+ 回填时写入「历史表现」标签与「表现修正」数值；优先级公式
+# 引用表现修正（空 = 0），让「效果 → 选题」飞轮在评分决策里可见。
+PERF_COLS = ["历史表现", "表现修正"]
+TOPIC_BINDINGS_PATH = BASE_DIR / "data" / "topic_bindings.json"
+
+
+def _canon_url(u):
+    """URL 规范化（仅用于比较/去重）：小写 scheme+host、去 www.、去尾斜杠、去 fragment。
+
+    存储一律保留原样——已发布清单（如 fitfeverwear.com/x/）与 WP 返回的
+    link（www.fitfeverwear.com/x/）指向同一页但字符串不同，不规范化会让
+    待绑定/已映射判断漏掉它们。
+    """
+    s = (u or "").strip()
+    if not s:
+        return ""
+    try:
+        p = urlparse(s)
+    except Exception:
+        return s
+    host = (p.hostname or "").lower()
+    if host.startswith("www."):
+        host = host[4:]
+    path = p.path.rstrip("/") or "/"
+    return f"{p.scheme.lower()}://{host}{path}" + (f"?{p.query}" if p.query else "")
 
 
 # ---------- AI 模型服务商 ----------
@@ -546,6 +571,62 @@ def extract_topics(df):
     return out[mask].reset_index(drop=True)
 
 
+def _band_formula(total_letter, row, adj_letter=None):
+    """优先级公式：加权得分 + 表现修正（空单元格按 0）后分 P1/P2/P3。"""
+    expr = f"{adj_letter}{row}+{total_letter}{row}" if adj_letter else f"{total_letter}{row}"
+    return f'=IF({expr}>=4,"P1",IF({expr}>=3,"P2","P3"))'
+
+
+def _rewrite_score_formulas(path):
+    """（重）写评分表的「加权得分 / 优先级」公式列。
+
+    pandas 全量重写（如 backfill_tracking）会把 openpyxl 写的公式抹成值/None，
+    这里按表头列名动态定位并恢复；优先级公式引用「表现修正」列（缺列时退化为
+    原公式）。评分区列名与 SCORE_COLS 不连续时跳过（返回 False），避免误伤
+    被手工改过的表。
+    """
+    try:
+        wb = load_workbook(path)
+    except Exception:
+        return False
+    ws = wb.active
+    header = {
+        str(c.value).strip(): idx
+        for idx, c in enumerate(ws[1], start=1)
+        if c.value is not None
+    }
+    total_col = header.get("加权得分")
+    band_col = header.get("优先级")
+    if not (total_col and band_col):
+        return False
+    score_start = total_col - len(SCORE_COLS)
+    if score_start < 1:
+        return False
+    names = [
+        "" if ws.cell(row=1, column=c).value is None
+        else str(ws.cell(row=1, column=c).value).strip()
+        for c in range(score_start, total_col)
+    ]
+    if names != [n for n, _w in SCORE_COLS]:
+        return False
+    adj_col = header.get("表现修正")
+    total_letter = get_column_letter(total_col)
+    adj_letter = get_column_letter(adj_col) if adj_col else None
+    for row in range(2, ws.max_row + 1):
+        formula = "=" + "+".join(
+            f"{w}*{get_column_letter(score_start + i)}{row}"
+            for i, (_, w) in enumerate(SCORE_COLS)
+        )
+        ws.cell(row=row, column=total_col, value=formula).number_format = "0.00"
+        ws.cell(row=row, column=band_col,
+                value=_band_formula(total_letter, row, adj_letter))
+    try:
+        wb.save(path)
+    except Exception:
+        return False
+    return True
+
+
 def score_topics(input_path, output_path):
     """生成带公式的选题评分表
 
@@ -569,7 +650,7 @@ def score_topics(input_path, output_path):
         topics.insert(len(topics.columns), name, None)
     topics["加权得分"] = None
     topics["优先级"] = None
-    for name in TRACKING_COLS:
+    for name in list(TRACKING_COLS) + PERF_COLS:
         topics[name] = None
     topics["备注"] = None
 
@@ -588,18 +669,6 @@ def score_topics(input_path, output_path):
     total_col = score_end + 1
     band_col = total_col + 1
     last_row = max(ws.max_row, 2)
-
-    for row in range(2, ws.max_row + 1):
-        formula = "=" + "+".join(
-            f"{w}*{get_column_letter(score_start + i)}{row}"
-            for i, (_, w) in enumerate(SCORE_COLS)
-        )
-        ws.cell(row=row, column=total_col, value=formula).number_format = "0.00"
-        band = (
-            f'=IF({get_column_letter(total_col)}{row}>=4,"P1",'
-            f'IF({get_column_letter(total_col)}{row}>=3,"P2","P3"))'
-        )
-        ws.cell(row=row, column=band_col, value=band)
 
     # 渠道下拉 + 评分 1–5 校验：手填脏数据会让加权公式静默算错
     channel_col = get_column_letter(score_start - 1)
@@ -627,11 +696,12 @@ def score_topics(input_path, output_path):
     ws.column_dimensions["B"].width = 32
     ws.column_dimensions["C"].width = 26
     ws.column_dimensions[channel_col].width = 14
-    # Step 6 回 Tracking 列：发布后回填，不参与加权
-    for i, _name in enumerate(TRACKING_COLS):
+    # Step 6 回 Tracking / 历史表现列：发布后回填，不参与加权
+    for i, _name in enumerate(list(TRACKING_COLS) + PERF_COLS):
         ws.column_dimensions[get_column_letter(band_col + 1 + i)].width = 14
 
     wb.save(output_path)
+    _rewrite_score_formulas(output_path)
     return output_path
 
 
@@ -1219,6 +1289,74 @@ def publish_article(title, content_md, wp_url, wp_user, wp_app_password,
     return result
 
 
+def wp_request(method, wp_url, wp_user, wp_app_password, path, payload=None,
+               proxies=None, timeout=30):
+    """WordPress REST 通用请求（Basic 应用密码）。供页面发布等复用，避免各脚本自拼。"""
+    base = (wp_url or "").rstrip("/")
+    if not base or not wp_user or not wp_app_password:
+        raise RuntimeError("缺少 wp_url / wp_user / wp_app_password")
+    creds = base64.b64encode(f"{wp_user}:{wp_app_password}".encode()).decode()
+    url = base + "/wp-json" + path
+    resp = requests.request(
+        method, url,
+        headers={"Authorization": f"Basic {creds}", "Content-Type": "application/json"},
+        json=payload, proxies=proxies, timeout=timeout,
+    )
+    if resp.status_code >= 400:
+        raise RuntimeError(f"WP REST {method} {path} HTTP {resp.status_code}: "
+                           f"{resp.text[:300]}")
+    try:
+        return resp.json()
+    except ValueError:
+        return {}
+
+
+def publish_page(title, content_md, wp_url, wp_user, wp_app_password,
+                 slug=None, status="draft", parent_id=None,
+                 rankmath_meta=None, proxies=None):
+    """发布 WordPress **页面**（type=page；与文章同属 posts 端点体系）。
+
+    - slug：自定义路径前缀（如 wear-tester-program → /wear-tester-program/）；
+      不传则交给 WP 按标题生成。
+    - rankmath_meta：{"seo_title": ..., "description": ...}，走 Rank Math
+      updateMeta 端点（objectType 统一 'post'，见 ai_suggest.rankmath_update_meta）——
+      ⚠️ 历史方案文档写的 /pages/wear-tester-program/ 带 pages 段，实际 WP 页面
+      根级路径是 /wear-tester-program/；若运营方坚持带 pages 层级需另做自定义路径。
+    返回 {"id","link","slug","status"}。
+    """
+    html = md_to_html(content_md, strip_h1=True)
+    payload = {"title": title, "content": html, "status": status}
+    if slug:
+        payload["slug"] = slug
+    if parent_id:
+        payload["parent"] = int(parent_id)
+    result = wp_request("POST", wp_url, wp_user, wp_app_password,
+                        "/wp/v2/pages", payload, proxies=proxies)
+    link = result.get("link")
+    # 与 publish_article 同口径：仅正式发布才登记，草稿转 publish 时由 sitemap 兜底
+    if (status or "").lower() == "publish" and link:
+        register_published_url(link)
+        write_url_to_scored(link, title=title)
+    if rankmath_meta:
+        try:
+            from ai_suggest import rankmath_update_meta, admin_cfg
+            mcfg = dict({"wp_url": wp_url, "wp_user": wp_user,
+                         "wp_app_password": wp_app_password})
+            acfg = admin_cfg(mcfg)
+            if acfg:   # 页面可能属管理员；有管理员凭据优先用它
+                mcfg = acfg
+            code, body = rankmath_update_meta(
+                mcfg, "page", result.get("id"), rankmath_meta)
+            if code != 200:
+                result["_rankmath_error"] = f"HTTP {code}: {str(body)[:200]}"
+        except Exception as e:
+            # meta 写失败不阻断页面本身
+            result["_rankmath_error"] = friendly_error(e)
+    return {"id": result.get("id"), "link": link,
+            "slug": result.get("slug") or slug, "status": result.get("status"),
+            "rankmath_error": result.get("_rankmath_error", "")}
+
+
 def register_published_url(url):
     """把已发布 URL 追加到 data/published_urls.txt（自动去重）。
 
@@ -1319,6 +1457,323 @@ def find_scored_file(exclude=("bak", "backfilled", "_mcp")):
     return cands[0] if cands else None
 
 
+# ---------- 选题↔已发布URL 显式绑定 ----------
+# 背景：评分表选题来自 SERP 候选（含竞品页标题/PAA 问句），与人工发布的文章
+# slug/标题天然不同源——2026-12 全库 719 行实测 slug 精确/模糊匹配均≈0。因此
+# 「历史文章没有 URL 映射 → 效果回填长期 0 条」不是 bug 而是缺一个显式绑定：
+# 由人确认一次「这篇文章对应表里哪一行」（Web 面板输入关键词即可定位），之后
+# 回填 / 写回自动按 binding 对齐。
+
+def _load_topic_bindings():
+    try:
+        items = json.loads(TOPIC_BINDINGS_PATH.read_text(encoding="utf-8"))
+        return items if isinstance(items, list) else []
+    except Exception:
+        return []
+
+
+def _save_topic_bindings(items):
+    TOPIC_BINDINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    TOPIC_BINDINGS_PATH.write_text(
+        json.dumps(items[-500:], ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+
+
+def bind_topic(url, topic, bound_at=None):
+    """登记 URL↔选题 绑定（人工确认；同一 URL 重复绑定视为覆盖更新）。"""
+    url = (url or "").strip()
+    topic = (topic or "").strip()
+    if not url or not topic:
+        return None
+    items = [b for b in _load_topic_bindings()
+             if _canon_url(b.get("url")) != _canon_url(url)]
+    b = {
+        "url": url,
+        "topic": topic,
+        "topic_slug": _slugify(topic),
+        "bound_at": bound_at or datetime.now().strftime("%Y-%m-%d %H:%M"),
+    }
+    items.append(b)
+    _save_topic_bindings(items)
+    return b
+
+
+def unbind_topic(url):
+    """解除某 URL 的绑定（www/http 等等异体一并解除）。返回是否真的删掉了。"""
+    items = _load_topic_bindings()
+    cu = _canon_url(url)
+    rest = [b for b in items if _canon_url(b.get("url")) != cu]
+    if len(rest) == len(items):
+        return False
+    _save_topic_bindings(rest)
+    return True
+
+
+def get_topic_binding(url):
+    cu = _canon_url(url)
+    return next((b for b in _load_topic_bindings()
+                 if _canon_url(b.get("url")) == cu), None)
+
+
+# ---------- 绑定忽略清单（功能页等「本就不需要绑」的 URL） ----------
+BINDING_IGNORES_PATH = BASE_DIR / "data" / "binding_ignores.json"
+URL_TITLES_CACHE_PATH = BASE_DIR / "data" / "url_titles_cache.json"
+
+
+def _load_bind_ignores():
+    try:
+        items = json.loads(BINDING_IGNORES_PATH.read_text(encoding="utf-8"))
+        return items if isinstance(items, list) else []
+    except Exception:
+        return []
+
+
+def ignore_bind_url(url, reason=""):
+    """把某 URL 加入待绑定忽略名单（canon 去重）。返回是否新增。"""
+    cu = _canon_url(url)
+    if not cu:
+        return False
+    items = _load_bind_ignores()
+    if any(_canon_url(x.get("url")) == cu for x in items if isinstance(x, dict)):
+        return False
+    items.append({"url": (url or "").strip(), "reason": reason,
+                  "ignored_at": datetime.now().strftime("%Y-%m-%d %H:%M")})
+    BINDING_IGNORES_PATH.parent.mkdir(parents=True, exist_ok=True)
+    BINDING_IGNORES_PATH.write_text(
+        json.dumps(items[-500:], ensure_ascii=False, indent=2), encoding="utf-8")
+    return True
+
+
+def unignore_bind_url(url):
+    cu = _canon_url(url)
+    items = _load_bind_ignores()
+    rest = [x for x in items if _canon_url(x.get("url")) != cu]
+    if len(rest) == len(items):
+        return False
+    BINDING_IGNORES_PATH.write_text(
+        json.dumps(rest, ensure_ascii=False, indent=2), encoding="utf-8")
+    return True
+
+
+# ---------- 傻瓜式辅助：待绑定噪音的一键分类 + 绑定候选智能推荐 ----------
+# 设计原则：只「建议」不「代劳」——分类结果在面板逐条预览、人工勾选确认；
+# 推荐候选仍走原有「人工点确认才写表」的绑定入口。工具不做不可逆猜测。
+
+BIND_IGNORE_KINDS = (
+    {
+        "kind": "功能页",
+        "slugs": frozenset({
+            "about-us", "contact-us", "faq", "order-tracking", "privacy-policy",
+            "quality-assurance", "refund-and-returns-policy", "sale-events",
+            "shipping-policy", "size-guides", "terms-of-payment", "terms-of-service",
+            "wear-tester-program",
+        }),
+    },
+    {
+        "kind": "聚合/分类页",
+        "prefixes": ("/journal/", "/series/", "/shop/", "/category/", "/product-category/"),
+    },
+)
+
+
+def classify_bind_url(url):
+    """保守判断某已发布 URL 是否属于「本就不需要绑定」的功能/聚合页。
+
+    命中返回分类名（功能页 / 聚合/分类页），否则 None（不敢猜，留给人）。
+    """
+    cu = _canon_url(url)
+    if not cu:
+        return None
+    path = urlparse(cu).path.rstrip("/")
+    slug = path.rsplit("/", 1)[-1] if path else ""
+    for rule in BIND_IGNORE_KINDS:
+        if slug and slug in rule.get("slugs", frozenset()):
+            return rule["kind"]
+        if any(path.startswith(p) for p in rule.get("prefixes", ())):
+            return rule["kind"]
+    return None
+
+
+def suggest_bind_ignores(limit=200):
+    """当前 pending URL 中可一键忽略的分类预览（不改数据，纯只读建议）。"""
+    out = []
+    for u in pending_bind_urls(limit=limit)["urls"]:
+        kind = classify_bind_url(u)
+        if kind:
+            out.append({"url": u, "kind": kind})
+    return out
+
+
+def batch_ignore_bind_urls(items):
+    """批量写入忽略清单。items: [{"url":..., "reason":...}]，返回 (added, skipped)。"""
+    added, skipped = [], []
+    for it in items or []:
+        url = (it or {}).get("url") or ""
+        reason = (it or {}).get("reason") or "批量忽略"
+        if ignore_bind_url(url, reason):
+            added.append(url)
+        else:
+            skipped.append(url)
+    return {"added": added, "skipped": skipped}
+
+
+_BIND_STOPWORDS = frozenset(
+    "a an the of for to and in on with how what why when which is are be your you "
+    "it its at from by as vs".split())
+
+
+def _bind_tokens(text):
+    return [t for t in re.split(r"[^a-z0-9]+", (text or "").lower())
+            if len(t) > 2 and t not in _BIND_STOPWORDS]
+
+
+def _load_url_titles():
+    """published URL → {title, slug} 索引（canon）；缓存缺失/损坏时返回空。"""
+    try:
+        items = json.loads(URL_TITLES_CACHE_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    out = {}
+    for it in items if isinstance(items, list) else []:
+        cu = _canon_url(it.get("link") or it.get("url") or "")
+        if cu:
+            out[cu] = {"title": str(it.get("title") or ""), "slug": it.get("slug") or ""}
+    return out
+
+
+def suggest_topic_candidates(url, limit=3):
+    """按已缓存的真实页面标题，给待绑定 URL 推荐评分表选题行（只读建议）。
+
+    标题 token 与选题 token 的重合度排序；返回 top-N。仍需人工在面板确认后才写表。
+    """
+    cu = _canon_url(url)
+    info = _load_url_titles().get(cu, {})
+    title = info.get("title", "")
+    toks = set(_bind_tokens(title)) or set(_bind_tokens(info.get("slug")))
+    if not toks:
+        return {"title": title, "candidates": []}
+    hits = []
+    for p in find_scored_candidates():
+        try:
+            df = pd.read_excel(p)
+        except Exception:
+            continue
+        col = ("topic" if "topic" in df.columns
+               else ("选题" if "选题" in df.columns else None))
+        if not col:
+            continue
+        for i, t in df[col].items():
+            s = "" if t is None else str(t).strip()
+            if not s:
+                continue
+            stoks = set(_bind_tokens(s))
+            overlap = len(toks & stoks)
+            if overlap >= 2:
+                hits.append({
+                    "file": str(p), "row": int(i) + 2, "topic": s,
+                    "overlap": overlap, "score": round(overlap / max(1, len(stoks)), 2),
+                })
+    hits.sort(key=lambda x: (-x["overlap"], -x["score"]))
+    seen, out = set(), []
+    for h in hits:
+        key = (h["file"], h["row"])
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(h)
+        if len(out) >= limit:
+            break
+    return {"title": title, "candidates": out}
+
+
+def find_topic_rows(keyword, exclude=("bak", "backfilled", "_mcp")):
+    """在所有候选评分表中查找「topic 含关键词」的行，供绑定接口定位。
+
+    返回 [{file, row, topic}]；row 为 Excel 行号（1 起含表头，即 pandas index+2）。
+    """
+    kw = (keyword or "").strip().lower()
+    hits = []
+    if not kw:
+        return hits
+    for p in find_scored_candidates(exclude):
+        try:
+            df = pd.read_excel(p)
+        except Exception:
+            continue
+        col = ("topic" if "topic" in df.columns
+               else ("选题" if "选题" in df.columns else None))
+        if not col:
+            continue
+        for i, t in df[col].items():
+            s = "" if t is None else str(t).strip()
+            if s and kw in s.lower():
+                hits.append({"file": str(p), "row": int(i) + 2, "topic": s})
+    return hits
+
+
+def mapped_published_urls(exclude=("bak", "backfilled", "_mcp")):
+    """已出现在任一候选评分表「已发布URL」列的 URL 集合（含 binding 登记过的）。
+
+    返回规范化后的 URL（_canon_url），调用方比较时应同样规范化。
+    """
+    out = {_canon_url(b.get("url")) for b in _load_topic_bindings() if b.get("url")}
+    for p in find_scored_candidates(exclude):
+        try:
+            df = pd.read_excel(p)
+        except Exception:
+            continue
+        if "已发布URL" not in df.columns:
+            continue
+        for v in df["已发布URL"].dropna().tolist():
+            cu = _canon_url(str(v))
+            if cu:
+                out.add(cu)
+    return out
+
+
+def pending_bind_urls(published_path=None, limit=20):
+    """published_urls 中尚未映射到任何评分表行的 URL（待人工绑定）。
+
+    返回 {"total": n, "urls": [...]}；urls 最多 limit 条（面板展示用）。
+    """
+    pub = Path(published_path) if published_path else PUBLISHED_URLS_PATH
+    if not pub.exists():
+        return {"total": 0, "urls": []}
+    urls = [
+        l.strip() for l in pub.read_text(encoding="utf-8").splitlines()
+        if l.strip() and not l.strip().startswith("#")
+    ]
+    mapped = mapped_published_urls()
+    ignored = {x.get("url") for x in _load_bind_ignores() if isinstance(x, dict)}
+    ignored_c = {_canon_url(x) for x in ignored}
+    pend = [u for u in urls
+            if _canon_url(u) not in mapped and _canon_url(u) not in ignored_c]
+    return {"total": len(pend), "urls": pend[:limit]}
+
+
+def write_url_cell(scored_path, row, url):
+    """把 URL 写进指定评分表指定行（openpyxl 原地改，不碰公式列）。"""
+    try:
+        wb = load_workbook(scored_path)
+    except Exception:
+        return False
+    ws = wb.active
+    header = {
+        str(c.value).strip(): idx
+        for idx, c in enumerate(ws[1], start=1)
+        if c.value is not None
+    }
+    url_col = header.get("已发布URL")
+    if not url_col:
+        return False
+    ws.cell(row=int(row), column=url_col).value = (url or "").strip()
+    try:
+        wb.save(scored_path)
+        return True
+    except Exception:
+        return False
+
+
 def _write_url_into_sheet(path, url, target_title, url_slug):
     """在单张评分表里匹配并写入「已发布URL」列。返回 True/False。"""
     try:
@@ -1331,7 +1786,7 @@ def _write_url_into_sheet(path, url, target_title, url_slug):
         for idx, c in enumerate(ws[1], start=1)
         if c.value is not None
     }
-    topic_col = header.get("选题", 1)
+    topic_col = header.get("topic") or header.get("选题") or 1
     url_col = header.get("已发布URL", 15)
 
     def row_text(row, col):
@@ -1342,13 +1797,13 @@ def _write_url_into_sheet(path, url, target_title, url_slug):
     for r in range(2, ws.max_row + 1):
         existing = row_text(r, url_col)
         if existing:
-            if existing.lower() == url.lower():
+            if _canon_url(existing) == _canon_url(url):
                 return True                  # 幂等：该表已登记过
             continue                         # 该行已被别的 URL 占用
         topic = row_text(r, topic_col)
         if not topic:
             continue
-        if target_title and topic.lower() == target_title:
+        if target_title and topic.lower() == (target_title or "").lower():
             matched_row = r
             break
         if url_slug and _slugify(topic) == url_slug:
@@ -1368,15 +1823,19 @@ def write_url_to_scored(url, title=None, scored_path=None):
     """把已发布 URL 回写到评分表对应选题行的「已发布URL」列。
 
     多 seed / 多内容线并存时会**遍历全部候选评分表**，在第一张命中的表写入
-    （标题精确优先，其次 slug(URL 路径)==slug(选题)）；行内已有相同 URL 视为幂等。
-    全部无匹配静默跳过（返回 False）——回写失败不能阻断发布。
+    （优先级：显式绑定 > 标题精确 > slug(URL 路径)==slug(选题)）；行内已有相同
+    URL 视为幂等。全部无匹配静默跳过（返回 False）——回写失败不能阻断发布。
     返回 (是否写入, 评分表路径或 None)。
     """
     url = (url or "").strip()
     if not url:
         return False, None
     targets = [Path(scored_path)] if scored_path else find_scored_candidates()
-    target_title = (title or "").strip().lower()
+    target_title = (title or "").strip()
+    binding = get_topic_binding(url)
+    if binding:
+        # 显式绑定优先：用绑定的完整选题文本做精确匹配（见 bind_topic）
+        target_title = binding["topic"]
     path_part = urlparse(url).path.rstrip("/")
     url_slug = path_part.rsplit("/", 1)[-1] if path_part else ""
 
@@ -1389,7 +1848,10 @@ def write_url_to_scored(url, title=None, scored_path=None):
 
 
 def _fill_sheet_from_urls(path, urls):
-    """把 URL 列表按 slug 填进单张评分表的空白「已发布URL」行。返回匹配数。"""
+    """把 URL 列表填进单张评分表的空白「已发布URL」行。返回匹配数。
+
+    逐 URL 对齐顺序：显式绑定（topic_slug 相等）> slug(选题)==slug(URL)。
+    """
     try:
         wb = load_workbook(path)
     except Exception:
@@ -1400,7 +1862,7 @@ def _fill_sheet_from_urls(path, urls):
         for idx, c in enumerate(ws[1], start=1)
         if c.value is not None
     }
-    topic_col = header.get("选题", 1)
+    topic_col = header.get("topic") or header.get("选题") or 1
     url_col = header.get("已发布URL", 15)
 
     def row_text(row, col):
@@ -1413,11 +1875,16 @@ def _fill_sheet_from_urls(path, urls):
         url_slug = path_part.rsplit("/", 1)[-1] if path_part else ""
         if not url_slug:
             continue
+        b = get_topic_binding(url)
+        bound_slug = _slugify(b["topic"]) if b else ""
         for r in range(2, ws.max_row + 1):
             if row_text(r, url_col):
                 continue
             topic = row_text(r, topic_col)
-            if topic and _slugify(topic) == url_slug:
+            if not topic:
+                continue
+            t_slug = _slugify(topic)
+            if (bound_slug and t_slug == bound_slug) or t_slug == url_slug:
                 ws.cell(row=r, column=url_col).value = url
                 matched += 1
                 break
@@ -3063,29 +3530,38 @@ def mark_queue_done(urls):
 
 
 def _performance_tip(position, impressions, clicks):
-    """效果数据 → 一句话行动提示（只读信号，不参与评分公式）。
+    """效果数据 → (一句话行动提示, 优先级修正值)。
 
-    目的：让⑤+ 回填的效果数据反哺选题决策——SEO 在评分表备注列直接看到
-    「该重写 / 可延展 / 需补深度」的下一步动作，而不只是数字。
+    目的：让⑤+ 回填的效果数据反哺选题决策——SEO 在评分表「历史表现」列直接
+    看到「该重写 / 可延展 / 需补深度」的下一步动作；同时把同一信号量化为
+    「表现修正」（写入单独列，供优先级公式引用）。修正规则与提示同口径、互斥：
+      点击≥30              → +1.0（已验证选题方向）
+      展示≥500 且 CTR<1%   → -0.5（高曝光低点击）
+      排名>20 且 展示≥500   → -0.5（有展示但排名靠后）
+    无有效信号时返回 ("", None)——空修正不改变原评分档位。
     """
     if impressions <= 0:
-        return ""
+        return "", None
     ctr = clicks / impressions * 100
     if clicks >= 30:
-        return f"历史表现良好（{impressions}展/{clicks}点，CTR {ctr:.2f}%），可做主题延展"
+        return (f"历史表现良好（{impressions}展/{clicks}点，CTR {ctr:.2f}%），可做主题延展",
+                1.0)
     if impressions >= 500 and ctr < 1:
-        return f"高曝光低点击（CTR {ctr:.2f}%），建议重写标题/meta 或换切入角度"
+        return f"高曝光低点击（CTR {ctr:.2f}%），建议重写标题/meta 或换切入角度", -0.5
     if position > 20 and impressions >= 500:
-        return f"有展示但排名靠后（{position}），可补内容深度/内链"
-    return ""
+        return f"有展示但排名靠后（{position}），可补内容深度/内链", -0.5
+    return "", None
 
 
 def backfill_tracking(scored_path, analytics, index_status=None, output_path=None):
-    """把效果数据回填到评分表 M–R 列（已发布URL/收录?/排名/展示次数/点击次数）。
+    """把效果数据回填到评分表的 Tracking + 历史表现列。
 
     analytics: {url: {clicks, impressions, ctr, position}}（get_search_analytics 的结果）
     index_status: {url: {verdict, coverageState, lastCrawlTime}}（check_index 的结果，可选）
     「询盘数」列留空，由营销人工填写。
+    写入：收录?/排名/展示次数/点击次数/历史表现/表现修正；提示同时追加到备注列。
+    结尾调用 _rewrite_score_formulas 恢复被 pandas 全量重写抹掉的公式列
+    （加权得分 / 优先级，后者消费「表现修正」）。
     返回 (输出路径, {"updated": n})
     """
     scored_path = Path(scored_path)
@@ -3093,21 +3569,28 @@ def backfill_tracking(scored_path, analytics, index_status=None, output_path=Non
     if "已发布URL" not in df.columns:
         return scored_path, {"updated": 0, "reason": "评分表缺少「已发布URL」列"}
     # 确保效果列存在（简化评分表可能还没有这些列，缺失时补齐而不是留空）
-    for col in ("已发布URL", "收录?", "排名", "展示次数", "点击次数"):
+    # 备注列也统一 object：新表空列会被 pandas 推断成 float64，写中文会 TypeError
+    for col in (list(TRACKING_COLS) + list(PERF_COLS) + ["备注"]):
         if col not in df.columns:
             df[col] = None
-        # 空列会被 pandas 推断成 float64，写中文（收录?）会 TypeError；统一 object
         df[col] = df[col].astype(object)
     updated = 0
+    # 效果数据的 key 可能是不带 www 的清单原文，表内 URL 可能是 www 异体——统一规范化后查
+    analytics_c = ({_canon_url(k): v for k, v in analytics.items()}
+                    if isinstance(analytics, dict) else {})
+    index_c = ({_canon_url(k): v for k, v in index_status.items()}
+               if isinstance(index_status, dict) else {})
     for i in range(len(df)):
         url = df.at[i, "已发布URL"]
         if not isinstance(url, str) or not url.strip():
             continue
         url = url.strip()
-        stat = (analytics or {}).get(url)
-        idx = (index_status or {}).get(url)
+        cu = _canon_url(url)
+        stat = analytics_c.get(cu)
+        idx = index_c.get(cu)
         if stat is None and idx is None:
             continue
+        tip, delta = "", None
         if idx is not None:
             df.at[i, "收录?"] = _verdict_label(idx)
         if stat is not None:
@@ -3117,25 +3600,37 @@ def backfill_tracking(scored_path, analytics, index_status=None, output_path=Non
             df.at[i, "排名"] = pos
             df.at[i, "展示次数"] = imp
             df.at[i, "点击次数"] = clk
-            tip = _performance_tip(pos, imp, clk)
-            if tip and "备注" in df.columns:
-                prev = df.at[i, "备注"]
-                base = "" if (prev is None or str(prev) == "nan") else str(prev).strip()
-                df.at[i, "备注"] = f"{base}；{tip}" if base else tip
+            tip, delta = _performance_tip(pos, imp, clk)
+            if tip:
+                df.at[i, "历史表现"] = tip
+                if "备注" in df.columns:
+                    prev = df.at[i, "备注"]
+                    base = "" if (prev is None or str(prev) == "nan") else str(prev).strip()
+                    df.at[i, "备注"] = f"{base}；{tip}" if base else tip
+            if delta is not None:
+                df.at[i, "表现修正"] = delta
         updated += 1
     out = Path(output_path) if output_path else scored_path
     df.to_excel(out, index=False)
+    _rewrite_score_formulas(out)
     return out, {"updated": updated}
 
 
 # ---------- 索引请求（Indexing API） ----------
 
-def request_indexing(url, credentials_path, proxies=None):
-    """调用 Indexing API 请求 Google 收录指定 URL（type=URL_UPDATED）。
+def request_indexing(url, credentials_path, proxies=None, notify_type="URL_UPDATED"):
+    """调用 Indexing API 通知 Google 指定 URL 的状态变化。
+
+    notify_type 支持两种：
+    - URL_UPDATED：请求收录/更新（默认，保持原有行为）；
+    - URL_DELETED：通知该 URL 已从站点删除，用于加速索引移除
+      （适用于页面已下线、需从 Google 索引清掉的场景）。
 
     需要凭据含 https://www.googleapis.com/auth/indexing scope；
     若凭据无此权限，给出可操作的提示。
     """
+    if notify_type not in ("URL_UPDATED", "URL_DELETED"):
+        raise ValueError(f"不支持的 notify_type：{notify_type}（仅支持 URL_UPDATED / URL_DELETED）")
     from google.auth.transport.requests import Request
     from google.oauth2 import service_account
 
@@ -3169,7 +3664,7 @@ def request_indexing(url, credentials_path, proxies=None):
     resp = session.post(
         "https://indexing.googleapis.com/v3/urlNotifications:publish",
         headers={"Authorization": f"Bearer {creds.token}", "Content-Type": "application/json"},
-        json={"url": url, "type": "URL_UPDATED"},
+        json={"url": url, "type": notify_type},
         timeout=30,
     )
     if resp.status_code == 403:

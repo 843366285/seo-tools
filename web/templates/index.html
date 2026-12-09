@@ -22,6 +22,8 @@
       <span id="btn-setup-num">0</span> 项待接入
     </button>
     <span id="config-status" class="status"><span class="dot"></span>检查配置中…</span>
+    <button id="btn-demo" class="btn-ghost" type="button" title="免密钥体验：用预置数据跑通各面板（写站点操作会被停用）">🎮 进入示例模式</button>
+    <button id="btn-flow" class="btn-ghost" type="button" title="五步流水线操作流程图（新窗口打开）">🧭 流程图</button>
     <button id="btn-check-update" class="btn-ghost" type="button">检查更新</button>
     <button id="btn-help" class="btn-ghost" type="button" title="操作手册、运行日志与看门狗指引">❓ 帮助中心</button>
   </div>
@@ -41,8 +43,10 @@
   <button class="tab" data-tab="index">⑤ 收录检查</button>
   <button class="tab" data-tab="quality">⑥ 质量与技术检查</button>
   <button class="tab" data-tab="files">⑦ 文件</button>
+  <button class="tab" data-tab="review">✅ 复核台</button>
   <button class="tab" data-tab="placements">⑧ 渠道投放</button>
   <button class="tab" data-tab="ai">⑨ AI 建议</button>
+  <button class="tab" data-tab="reddit">🚀 Reddit 增长</button>
   <button class="tab" data-tab="config">⚙ 配置</button>
 </nav>
 </div>
@@ -59,6 +63,11 @@
     <div class="card">
       <h2>下一步建议</h2>
       <div id="dash-actions"></div>
+    </div>
+    <div class="card">
+      <h2>🎯 行动队列 <span class="tag" id="dash-queue-count"></span></h2>
+      <p class="hint">把 AI 草稿、更新队列、基线问题、收录报告、流水线待办聚到一处：能自动的执行，要人工的给直达入口。处理过的不再出现。</p>
+      <div id="dash-queue"></div>
     </div>
     <div class="card">
       <h2>最近产出</h2>
@@ -149,6 +158,19 @@
       </table>
       <p class="hint">表格里的<b>渠道</b>列按采集来源自动预填（Google 通用 / Facebook / Reddit / Quora），可用下拉改。<b>渠道适配</b>打分看读者状态：同一选题在 Google 有明确搜索意图、在 FB 群组里可能没人关心——两边都打 5 分是浪费。</p>
     </div>
+
+    <div class="card">
+      <h2>🤖 AI 评分预填 <span class="tag">只建议 · 应用只填空白格</span></h2>
+      <p class="hint">对未评分行起草 8 维 1–5 分建议 + 一句理由（草稿落 <code>data/ai_suggest/</code>）。人工核对后点「应用空白项」写入——<b>已有分数永不被覆盖</b>。也可以直接留空让 AI 给全表起草，再逐行改。</p>
+      <div class="row">
+        <label>上限（行）<input id="score-sugg-limit" type="number" min="1" value="10" style="width:80px"></label>
+        <label class="chk-ai"><input type="checkbox" id="score-sugg-all"> 含已评分行重新建议</label>
+        <button id="btn-score-suggest" class="primary">生成评分建议</button>
+        <button id="btn-score-drafts" type="button">历史草稿</button>
+      </div>
+      <div id="score-sugg-result" class="result"></div>
+      <div id="score-draft-box"></div>
+    </div>
   </section>
 
   <!-- ③ 文章生成 -->
@@ -177,6 +199,19 @@
         <span id="gen-file" class="filelink"></span>
       </div>
       <div id="generate-result" class="result"><pre id="gen-output"></pre></div>
+    </div>
+
+    <div class="card">
+      <h2>🚀 一键成稿 <span class="tag">评分表候选 → AI 草稿 → 人工核查 → WP 草稿</span></h2>
+      <p class="hint">自动列出评分表里<b>还没有已发布URL</b>的选题（当前表未评分时按行序，建议先在「② 选题评分」跑一次 <b>AI 评分预填</b>再成稿，P1 优先）。勾选后批量生成 Google 长文草稿到 <code>data/article_drafts/</code>。通读核对后可一键「存为 WP 草稿」——<b>工具不会直接发布</b>，正式发布永远由你在后台确认。</p>
+      <div class="row">
+        <button id="btn-gen-cands" class="primary">载入候选选题</button>
+        <button id="btn-gen-draft-list" type="button">历史成稿</button>
+        <button id="btn-gen-run" disabled>批量成稿（0）</button>
+      </div>
+      <div id="gen-cands-box"></div>
+      <div id="gen-draft-box"></div>
+      <div id="gen-assist-result" class="result"></div>
     </div>
   </section>
 
@@ -213,6 +248,17 @@
       </div>
       <div id="index-result" class="result"></div>
       <div id="funnel-result" class="result"></div>
+    </div>
+
+    <div class="card">
+      <h2>📮 批量请求收录 <span class="tag">Indexing API</span></h2>
+      <p class="hint">列出最新 GSC 快照里「未收录」的 URL（最多 30 条），勾选后一键提交「请求收录」。逐条回报结果；配额有限，建议只提交真正重要的页面。提交前请确认页面已发布且可访问。</p>
+      <div class="row">
+        <button id="btn-index-pending" class="primary">刷新未收录清单</button>
+        <button id="btn-index-batch" disabled>提交已选</button>
+      </div>
+      <div id="index-pending-box"></div>
+      <div id="index-batch-result" class="result"></div>
     </div>
   </section>
 
@@ -350,6 +396,18 @@ How do I know if swimwear is chlorine resistant?"></textarea></label>
       </div>
       <div id="ai-inv-result" class="result"></div>
     </div>
+
+    <div class="card">
+      <h2>🔁 旧文更新工作台 <span class="tag">AI 修订稿 · 不自动发布</span></h2>
+      <p class="hint">从「更新队列」取待处理页（⑨ inventory 合并候选、GSC 诊断都会入队）：拉取 WP 原文 → AI 产出修订稿 → 你核对 → 「存为 WP 草稿」（写回原条目，status=draft）→ 后台再审再发。全程无自动发布。</p>
+      <div class="row">
+        <button id="btn-update-queue" class="primary">载入更新队列</button>
+        <button id="btn-update-drafts" type="button">历史修订稿</button>
+      </div>
+      <div id="update-queue-box"></div>
+      <div id="update-draft-box"></div>
+      <div id="update-result" class="result"></div>
+    </div>
   </section>
 
   <!-- ⑧ 渠道投放（F3/F4 的无阻塞部分） -->
@@ -400,9 +458,54 @@ How do I know if swimwear is chlorine resistant?"></textarea></label>
   <!-- ⑦ 文件 -->
   <section id="tab-files" class="panel">
     <div class="card">
+      <h2>🔄 一键同步站点清单</h2>
+      <p class="hint">不再手工维护 <code>published_urls.txt</code>：从 Rank Math sitemap 拉全部已发布 URL（只增不删），并可<b>幂等回填</b>评分表空白的「已发布URL」列（绑定优先、其次 slug；已有值不动）。同步后待绑定列表会自动刷新。</p>
+      <div class="row">
+        <button id="btn-sync-published" class="primary">从 sitemap 同步 + 回填空白URL</button>
+        <label class="chk-ai"><input type="checkbox" id="sync-backfill" checked> 同时回填评分表</label>
+      </div>
+      <div id="sync-published-result" class="result"></div>
+    </div>
+    <div class="card">
       <h2>⑦ 生成的文件</h2>
       <p class="hint">所有导出的 Excel 和文章草稿都在这里，可点击下载。</p>
       <div id="files-result" class="result"></div>
+    </div>
+    <div class="card">
+      <h2>📎 效果回填（选题 ↔ 已发布URL 绑定）</h2>
+      <p class="hint">评分表选题来自 SERP 候选，与已发布文章的标题不同源，工具无法自动猜测——需要确认一次对应关系。绑定后每次效果回填都会自动对齐到该行，「历史表现」写入评分表并影响优先级（P1/P2/P3）。</p>
+      <div id="bindings-msg" class="msg"></div>
+      <div id="bindings-batch"></div>
+      <div id="bindings-pending"></div>
+      <div id="bindings-list"></div>
+      <div id="bindings-ignored"></div>
+    </div>
+  </section>
+
+  <!-- ✅ 复核台 -->
+  <section id="tab-review" class="panel">
+    <div class="card">
+      <h2>✅ 一键复核台</h2>
+      <p class="hint">把散在各模块的「待人工处理」聚合成一屏：能自动的执行，要人工的给直达入口。数据全部只读，来自行动队列 / 收录报告 / 更新队列 / 评分表绑定。</p>
+      <div id="review-summary" class="chip-row"></div>
+    </div>
+    <div class="card">
+      <h2>🎯 行动队列 <span class="tag" id="review-actions-count"></span></h2>
+      <div id="review-actions"></div>
+    </div>
+    <div class="card">
+      <h2>🧭 待处理页面 <span class="tag" id="review-pages-count"></span></h2>
+      <p class="hint">按 URL 归并：未收录 / 旧文更新 / 近重复合并候选。处理后对应事项会自动消失。</p>
+      <div id="review-pages"></div>
+    </div>
+    <div class="card">
+      <h2>👀 关注页面效果快照 <span class="tag" id="review-watched-count"></span></h2>
+      <p class="hint">已绑定选题行的已发布页面（评分表「已发布URL」列）。「历史表现」「表现修正」由⑤+ 效果回填写入，直接影响优先级分档。</p>
+      <div id="review-watched"></div>
+    </div>
+    <div class="card">
+      <h2>🗂️ 其余待办计数</h2>
+      <div id="review-misc"></div>
     </div>
   </section>
 
@@ -524,9 +627,62 @@ How do I know if swimwear is chlorine resistant?"></textarea></label>
 
       <div class="row">
         <button id="btn-save-config" class="primary">保存配置</button>
-        <button id="btn-demo" type="button" title="免密钥体验：用预置数据跑通各面板（写站点操作会被停用）">🎮 进入示例模式</button>
         <span id="config-msg"></span>
       </div>
+    </div>
+  </section>
+
+  <!-- 🚀 Reddit 增长 -->
+  <section id="tab-reddit" class="panel">
+    <div class="card">
+      <h2>🚀 Reddit 增长 <span class="tag">⑰ 草稿优先</span></h2>
+      <p class="hint">按站点《Reddit 双向反哺 SOP》执行：<b>找活跃帖 → AI 改写标题 / 起草回复 → 人工发布</b>。本面板只出清单与草稿，绝不自动发帖、不写回站点；发布一律人工复制到 Reddit 个人页或相关版面。</p>
+      <div id="reddit-summary" class="result"></div>
+    </div>
+
+    <div class="card">
+      <h2>① 截流候选清单</h2>
+      <p class="hint">用 <code>site:reddit.com</code> 检索式采集 Google 索引里的公开帖，按「近期 + 可讨论 + 问题型」排序，已滤掉与产品无关的帖子。票数/评论数只在 Google 摘要能解析到时展示（拿不到留空，不编造）。</p>
+      <div class="row">
+        <label>保留条数<input id="rd-limit" type="number" value="30" min="5" max="80"></label>
+        <button id="btn-rd-prospects" class="primary" type="button">采集候选帖</button>
+        <button id="btn-rd-reply" type="button" disabled>对前 3 条起草回复</button>
+      </div>
+      <div id="rd-prospects-result" class="result"></div>
+    </div>
+
+    <div class="card">
+      <h2>② AI 标题改写</h2>
+<p class="hint">把已发布文章的 SEO 标题改写成 Reddit 原生讨论体（≤120 字符、无 ALL CAPS/emoji），并生成摘要备用。建议只对 Journal 文章运行，<a href="#" id="rd-title-fill-journal">批量填入最新 5 篇 Journal 文章</a>（当前只找到 Journal 首页则说明暂无子文章）。</p>
+<div class="row">
+<label class="grow">文章 URL（每行一条；留空则用 published_urls.txt）<textarea id="rd-title-url" rows="3" style="width:100%" placeholder="https://www.fitfeverwear.com/journal/..."></textarea></label>
+<label>条数上限<input id="rd-title-limit" type="number" value="5" min="0"></label>
+<button id="btn-rd-titles" class="primary" type="button">改写标题</button>
+</div>
+      <div id="rd-titles-result" class="result"></div>
+    </div>
+
+    <div class="card">
+      <h2>③ 首帖草稿（默认干跑）</h2>
+      <p class="hint">输入文章 URL，生成 Reddit 首帖标题 + 正文草稿；可勾选登记到「⑧ 渠道投放」台账（状态=待发）。<b>不会真的发帖</b>；真实提交需 CLI <code>--submit</code> 与自建 App 凭据（尚未实测）。</p>
+      <div class="row">
+        <label class="grow">来源文章 URL / md<input id="rd-post-source" placeholder="https://www.fitfeverwear.com/journal/..."></label>
+        <label>目标版面<input id="rd-post-sub" value="fitfeverwear"></label>
+        <label>UTM campaign<input id="rd-post-campaign" placeholder="journal-slug"></label>
+        <label><input id="rd-post-register" type="checkbox"> 登记台账</label>
+        <button id="btn-rd-post" class="primary" type="button">生成草稿</button>
+      </div>
+      <div id="rd-post-result" class="result"></div>
+    </div>
+
+    <div class="card">
+      <h2>④ 引用审计</h2>
+      <p class="hint">检查已发布文章是否落实内容标准要求的「第 1 屏真实来源引用」。只做标记存在性检查，不判断内容真实性。</p>
+      <div class="row">
+        <label class="grow">URL 清单文件<input id="rd-audit-file" value="data/published_urls.txt"></label>
+        <button id="btn-rd-audit" type="button">开始审计</button>
+      </div>
+      <div id="rd-audit-result" class="result"></div>
     </div>
   </section>
 
@@ -548,5 +704,6 @@ How do I know if swimwear is chlorine resistant?"></textarea></label>
 </div>
 
 <script src="{{ url_for('static', filename='app.js', v=v) }}"></script>
+<script src="{{ url_for('static', filename='reddit.js', v=v) }}"></script>
 </body>
 </html>

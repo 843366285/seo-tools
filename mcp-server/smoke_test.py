@@ -62,6 +62,30 @@ content = call["result"]["content"][0]["text"]
 print("serper_dorks ->")
 print(content)
 
+# 社群工具（⑰）：确认新工具已注册，并实调两个只读工具
+names = [t["name"] for t in tools["result"]["tools"]]
+for need in ("reddit_prospects", "reddit_title_suggest",
+             "reddit_spider_checklist", "fb_group_roster", "fb_group_draft"):
+    assert need in names, f"缺少工具: {need}"
+
+
+def call_tool(i, name):
+    send(proc, {"jsonrpc": "2.0", "id": i, "method": "tools/call",
+                "params": {"name": name, "arguments": {}}})
+    res = recv(proc, i)["result"]
+    sc = res.get("structuredContent")
+    if sc is None:
+        sc = json.loads(res["content"][0]["text"])
+    return sc
+
+
+roster = call_tool(4, "fb_group_roster")
+assert roster.get("groups"), "fb_group_roster 返回空名录"
+spider = call_tool(5, "reddit_spider_checklist")
+assert "stats" in spider and "items" in spider, "reddit_spider_checklist 结构异常"
+print(f"fb_group_roster -> {len(roster['groups'])} 个群")
+print(f"reddit_spider_checklist -> stats={spider['stats']}")
+
 proc.stdin.close()
 proc.terminate()
 print("SMOKE OK")
