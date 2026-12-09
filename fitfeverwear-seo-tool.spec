@@ -40,9 +40,10 @@ _build_info = {
 datas = [
     ('web', 'web'),
     ('templates', 'templates'),
-    ('config.example.json', '.'),
-    ('build_info.json', '.'),
-    ('docs/*.docx', 'docs'),
+('config.example.json', '.'),
+('build_info.json', '.'),
+('docs/*.docx', 'docs'),
+('docs/manual', 'docs/manual'),
 ]
 binaries = []
 hiddenimports = ['runtime_paths', 'googleapiclient.discovery', 'google.oauth2.credentials', 'google.auth.transport.requests', 'google_auth_oauthlib.flow']

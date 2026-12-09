@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>操作全景 · 五步流水线（截图同款）</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: #ffffff;
+    font-family: "Microsoft YaHei", "PingFang SC", sans-serif;
+    color: #1f2937;
+    padding: 36px 24px 28px;
+  }
+  .canvas { width: 1180px; max-width: 100%; margin: 0 auto; }
+
+  .title {
+    text-align: center; font-size: 34px; font-weight: 800;
+    color: #111827; letter-spacing: .5px;
+  }
+  .subtitle {
+    text-align: center; font-size: 14px; color: #6b7280; margin-top: 8px;
+  }
+
+  .steps {
+    display: flex; align-items: stretch; justify-content: center;
+    gap: 6px; margin-top: 26px;
+  }
+  .step {
+    width: 204px; background: #ffffff;
+    border: 2px solid #3b82f6; border-radius: 12px;
+    padding: 18px 14px 16px; text-align: center;
+    box-shadow: 0 1px 3px rgba(37, 99, 235, .08);
+  }
+  .badge {
+    width: 40px; height: 40px; border-radius: 50%;
+    background: linear-gradient(180deg, #60a5fa, #2563eb);
+    color: #fff; font-size: 19px; font-weight: 700;
+    display: flex; align-items: center; justify-content: center;
+    margin: 0 auto 10px;
+    box-shadow: 0 2px 6px rgba(37, 99, 235, .35);
+  }
+  .step h3 { font-size: 18px; font-weight: 800; color: #1d4ed8; margin-bottom: 10px; }
+  .step p { font-size: 12px; line-height: 1.55; color: #4b5563; }
+  .arrow {
+    align-self: center; color: #3b82f6; font-size: 30px; font-weight: 700;
+    padding: 0 2px;
+  }
+
+  .flywheel {
+    margin-top: 22px;
+    border: 2px dashed #f59e0b; border-radius: 12px;
+    background: #fffbeb;
+    padding: 12px 18px;
+    display: flex; align-items: center; gap: 18px;
+  }
+  .flywheel b { color: #d97706; font-size: 15px; white-space: nowrap; }
+  .flywheel span { color: #6b7280; font-size: 13px; line-height: 1.6; }
+
+  .support {
+    margin-top: 22px;
+    border: 1px solid #ede9fe; border-radius: 12px;
+    background: #faf9ff;
+    padding: 16px 18px 18px;
+  }
+  .support h3 { color: #6d28d9; font-size: 16px; margin-bottom: 12px; }
+  .pills { display: flex; flex-wrap: wrap; gap: 10px; }
+  .pill {
+    background: #ffffff; border: 1px solid #ddd6fe; border-radius: 999px;
+    padding: 6px 14px; font-size: 13px; color: #3730a3;
+    display: inline-flex; align-items: center; gap: 6px;
+  }
+
+  .legend {
+    margin-top: 22px; text-align: center;
+    font-size: 13px; color: #4b5563;
+    display: flex; justify-content: center; gap: 22px; flex-wrap: wrap;
+  }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; }
+  .dot.blue { background: #3b82f6; }
+  .dot.orange { background: #f59e0b; }
+  .dot.purple { background: #8b5cf6; }
+</style>
+</head>
+<body>
+<div class="canvas">
+  <div class="title">评论驱动选题 · AI 结构化内容 · Google 收录获客</div>
+  <div class="subtitle">fitfeverwear · AI-SEO 工具操作全景（五步流水线 + 飞轮闭环 + 智能化支撑）</div>
+
+  <div class="steps">
+    <div class="step">
+      <div class="badge">1</div>
+      <h3>数据采集</h3>
+      <p>SERP 种子词批量候选<br>站点/评论信号入池<br>导出 Excel</p>
+    </div>
+    <div class="arrow">→</div>
+    <div class="step">
+      <div class="badge">2</div>
+      <h3>选题评分</h3>
+      <p>8 维 1–5 分（AI 预填建议）<br>加权得分 / 优先级自动算<br>渠道适配人工微调</p>
+    </div>
+    <div class="arrow">→</div>
+    <div class="step">
+      <div class="badge">3</div>
+      <h3>文章生成</h3>
+      <p>一键成稿：候选批量起稿<br>渠道文体（Google 长文）<br>强制人核查事实</p>
+    </div>
+    <div class="arrow">→</div>
+    <div class="step">
+      <div class="badge">4</div>
+      <h3>发布 WordPress</h3>
+      <p>先发 draft，人工终审<br>URL 自动登记 / Sitemap 同步<br>不自动上线</p>
+    </div>
+    <div class="arrow">→</div>
+    <div class="step">
+      <div class="badge">5</div>
+      <h3>收录检查</h3>
+      <p>GSC 收录状态核对<br>未收录一键批量请求收录<br>页面漏斗（28 天）</p>
+    </div>
+  </div>
+
+  <div class="flywheel">
+    <b>效果回填飞轮（自动）</b>
+    <span>GSC 展示 / 点击 / 排名 → 写入「历史表现 / 表现修正」→ 直接调整优先级分档（P1/P2/P3）→ 高分选题优先成稿。工具不替你猜，只把数据摆到你面前。</span>
+  </div>
+
+  <div class="support">
+    <h3>🧠 智能化支撑（让流程自己跑起来）</h3>
+    <div class="pills">
+      <span class="pill">✅ 一键复核台（待办一屏聚合）</span>
+      <span class="pill">🎯 行动队列（能执行的自动执行）</span>
+      <span class="pill">📮 批量请求收录（Indexing API）</span>
+      <span class="pill">🤖 AI 评分预填（只写空白格）</span>
+      <span class="pill">🔄 旧文更新工作台（AI 修订稿→WP 草稿）</span>
+      <span class="pill">🚀 一键成稿（评分表→草稿流水线）</span>
+      <span class="pill">🔗 站点清单一键同步</span>
+      <span class="pill">⏰ 每日晨会摘要（09:05 automation）</span>
+    </div>
+  </div>
+
+  <div class="legend">
+    <span><i class="dot blue"></i>蓝色 = 主流程（人主导）</span>
+    <span><i class="dot orange"></i>橙色 = 数据飞轮（自动回流）</span>
+    <span><i class="dot purple"></i>紫色系 = 智能助手（起草不代劳）</span>
+  </div>
+</div>
+</body>
+</html>
