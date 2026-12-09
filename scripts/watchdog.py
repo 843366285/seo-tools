@@ -28,6 +28,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+# Windows：所有子进程（netstat/powershell/taskkill/拉起的 app）均加
+# CREATE_NO_WINDOW，避免看门狗运行时弹出黑色控制台窗口。非 Windows 恒为 0。
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
 import runtime_paths  # noqa: E402
 
 LOG_DIR = ROOT / "data" / "logs"
@@ -88,6 +92,7 @@ def _is_our_app_cmdline(pid):
             ["powershell", "-NoProfile", "-Command",
              f"(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').CommandLine"],
             capture_output=True, text=True, timeout=10,
+            creationflags=_NO_WINDOW,
         ).stdout or ""
         return "app.py" in out and "watchdog" not in out
     except Exception:
@@ -99,7 +104,8 @@ def _listener_pids(port):
     pids = set()
     try:
         out = subprocess.run(
-            ["netstat", "-ano", "-p", "tcp"], capture_output=True, text=True, timeout=10
+            ["netstat", "-ano", "-p", "tcp"], capture_output=True, text=True, timeout=10,
+            creationflags=_NO_WINDOW,
         ).stdout
         for ln in out.splitlines():
             if f":{port}" in ln and "LISTENING" in ln.upper():
@@ -124,6 +130,7 @@ def kill_port_listeners(port):
                 ["taskkill", "/F", "/PID", str(pid)],
                 capture_output=True,
                 timeout=10,
+                creationflags=_NO_WINDOW,
             )
             killed.append(pid)
         except Exception:
@@ -135,9 +142,9 @@ def start_app(port):
     """以分离进程方式拉起 app.py（带 --port，避免登记端口与实际不一致）。"""
     out = LOG_DIR / "app.out.log"
     LOG_DIR.mkdir(parents=True, exist_ok=True)
-    flags = 0
+    flags = _NO_WINDOW
     if os.name == "nt":
-        flags = getattr(subprocess, "DETACHED_PROCESS", 0x8) | getattr(
+        flags |= getattr(subprocess, "DETACHED_PROCESS", 0x8) | getattr(
             subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200
         )
     try:
