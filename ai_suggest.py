@@ -48,16 +48,21 @@ def load_draft(path):
 
 
 def _post_with_retry(url, **kw):
-    """瞬时 SSL/超时重试一次，其余错误直接抛。"""
+    """瞬时网络错误与 429/5xx 重试（共 3 次，退避 2s/6s），其余错误直接抛。"""
     last = None
-    for i in range(2):
+    for i in range(3):
         try:
-            return requests.post(url, **kw)
+            resp = requests.post(url, **kw)
+            if resp.status_code in (429, 500, 502, 503, 504) and i < 2:
+                last = RuntimeError(f"HTTP {resp.status_code}: {resp.text[:200]}")
+                time.sleep(2 if i == 0 else 6)
+                continue
+            return resp
         except (requests.exceptions.SSLError, requests.exceptions.Timeout,
                 requests.exceptions.ConnectionError) as e:
             last = e
-            if i == 0:
-                time.sleep(1.5)
+            if i < 2:
+                time.sleep(2 if i == 0 else 6)
     raise last
 
 

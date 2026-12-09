@@ -1289,6 +1289,74 @@ def publish_article(title, content_md, wp_url, wp_user, wp_app_password,
     return result
 
 
+def wp_request(method, wp_url, wp_user, wp_app_password, path, payload=None,
+               proxies=None, timeout=30):
+    """WordPress REST 通用请求（Basic 应用密码）。供页面发布等复用，避免各脚本自拼。"""
+    base = (wp_url or "").rstrip("/")
+    if not base or not wp_user or not wp_app_password:
+        raise RuntimeError("缺少 wp_url / wp_user / wp_app_password")
+    creds = base64.b64encode(f"{wp_user}:{wp_app_password}".encode()).decode()
+    url = base + "/wp-json" + path
+    resp = requests.request(
+        method, url,
+        headers={"Authorization": f"Basic {creds}", "Content-Type": "application/json"},
+        json=payload, proxies=proxies, timeout=timeout,
+    )
+    if resp.status_code >= 400:
+        raise RuntimeError(f"WP REST {method} {path} HTTP {resp.status_code}: "
+                           f"{resp.text[:300]}")
+    try:
+        return resp.json()
+    except ValueError:
+        return {}
+
+
+def publish_page(title, content_md, wp_url, wp_user, wp_app_password,
+                 slug=None, status="draft", parent_id=None,
+                 rankmath_meta=None, proxies=None):
+    """发布 WordPress **页面**（type=page；与文章同属 posts 端点体系）。
+
+    - slug：自定义路径前缀（如 wear-tester-program → /wear-tester-program/）；
+      不传则交给 WP 按标题生成。
+    - rankmath_meta：{"seo_title": ..., "description": ...}，走 Rank Math
+      updateMeta 端点（objectType 统一 'post'，见 ai_suggest.rankmath_update_meta）——
+      ⚠️ 历史方案文档写的 /pages/wear-tester-program/ 带 pages 段，实际 WP 页面
+      根级路径是 /wear-tester-program/；若运营方坚持带 pages 层级需另做自定义路径。
+    返回 {"id","link","slug","status"}。
+    """
+    html = md_to_html(content_md, strip_h1=True)
+    payload = {"title": title, "content": html, "status": status}
+    if slug:
+        payload["slug"] = slug
+    if parent_id:
+        payload["parent"] = int(parent_id)
+    result = wp_request("POST", wp_url, wp_user, wp_app_password,
+                        "/wp/v2/pages", payload, proxies=proxies)
+    link = result.get("link")
+    # 与 publish_article 同口径：仅正式发布才登记，草稿转 publish 时由 sitemap 兜底
+    if (status or "").lower() == "publish" and link:
+        register_published_url(link)
+        write_url_to_scored(link, title=title)
+    if rankmath_meta:
+        try:
+            from ai_suggest import rankmath_update_meta, admin_cfg
+            mcfg = dict({"wp_url": wp_url, "wp_user": wp_user,
+                         "wp_app_password": wp_app_password})
+            acfg = admin_cfg(mcfg)
+            if acfg:   # 页面可能属管理员；有管理员凭据优先用它
+                mcfg = acfg
+            code, body = rankmath_update_meta(
+                mcfg, "page", result.get("id"), rankmath_meta)
+            if code != 200:
+                result["_rankmath_error"] = f"HTTP {code}: {str(body)[:200]}"
+        except Exception as e:
+            # meta 写失败不阻断页面本身
+            result["_rankmath_error"] = friendly_error(e)
+    return {"id": result.get("id"), "link": link,
+            "slug": result.get("slug") or slug, "status": result.get("status"),
+            "rankmath_error": result.get("_rankmath_error", "")}
+
+
 def register_published_url(url):
     """把已发布 URL 追加到 data/published_urls.txt（自动去重）。
 

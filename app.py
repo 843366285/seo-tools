@@ -21,6 +21,12 @@ sys.path.insert(0, str(Path(__file__).parent))
 import config_store  # noqa: E402
 import core  # noqa: E402
 import ai_suggest  # noqa: E402
+import reddit_growth  # noqa: E402
+import action_queue  # noqa: E402
+import review_board  # noqa: E402
+import score_assist  # noqa: E402
+import update_assist  # noqa: E402
+import gen_assist  # noqa: E402
 import runtime_paths  # noqa: E402
 import updater  # noqa: E402
 
@@ -197,6 +203,28 @@ def _static_version() -> str:
 def index():
     # v= 版本戳：让静态资源带版本戳，热更新后浏览器/webview 不会继续用缓存的旧 JS
     return render_template("index.html", v=_static_version())
+
+
+# ---------- 顶栏「🧭 流程图」：只读展示页 + 手册图片资源 ----------
+MANUAL_DIR = RESOURCE_DIR / "docs" / "manual"
+
+
+@app.route("/manual")
+def manual_flow():
+    """操作流程图独立页（顶栏按钮新窗口打开）。"""
+    flow_png = MANUAL_DIR / "assets" / "08-flow.png"
+    return render_template("flowchart.html", v=_static_version(),
+                           flow_exists=flow_png.is_file())
+
+
+@app.route("/manual/assets/<path:fname>")
+def manual_asset(fname):
+    """手册随包图片（只读区），防穿越。"""
+    base = (MANUAL_DIR / "assets").resolve()
+    target = (base / fname).resolve()
+    if not str(target).startswith(str(base)) or not target.is_file():
+        return jsonify({"error": "invalid filename"}), 404
+    return send_from_directory(str(base), fname)
 
 
 @app.route("/api/config", methods=["GET"])
@@ -732,6 +760,67 @@ def scoring():
         return jsonify({"error": core.friendly_error(e)}), 500
 
 
+# ---------- 🤖 AI 评分预填（只出建议；apply 只写空白格） ----------
+
+@app.route("/api/score-suggest", methods=["POST"])
+def score_suggest_api():
+    guard = _demo_guard()
+    if guard:
+        return guard
+    cfg = load_config()
+    ai = core.resolve_ai_config(cfg)
+    if not ai["api_key"]:
+        return jsonify({"error": f"请先在「配置」页填写 {ai['name']} API Key"}), 400
+    data = request.get_json(force=True) or {}
+    path = (data.get("file") or "").strip()
+    try:
+        payload = score_assist.suggest_scored_rows(
+            cfg, path or None, limit=int(data.get("limit") or 20),
+            only_empty=not bool(data.get("all")))
+        draft = ai_suggest.save_draft("score", payload)
+        return jsonify({"ok": True, "draft": str(draft), **payload})
+    except Exception as e:
+        return jsonify({"error": core.friendly_error(e)}), 500
+
+
+@app.route("/api/score-drafts", methods=["GET"])
+def score_drafts_api():
+    drafts = []
+    for p in sorted((DATA_DIR / "ai_suggest").glob("score_*.json"),
+                    key=lambda x: x.stat().st_mtime, reverse=True)[:20]:
+        try:
+            d = json.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        drafts.append({"path": str(p), "name": p.name,
+                      "suggested": d.get("suggested", 0),
+                      "total": d.get("total_candidates", 0),
+                      "generated_at": d.get("generated_at", ""),
+                      "items": d.get("items", [])})
+    return jsonify({"ok": True, "drafts": drafts})
+
+
+@app.route("/api/score-suggest/apply", methods=["POST"])
+def score_apply_api():
+    guard = _demo_guard()
+    if guard:
+        return guard
+    data = request.get_json(force=True) or {}
+    draft = (data.get("draft") or "").strip()
+    if not draft:
+        return jsonify({"error": "缺少 draft"}), 400
+    dp = Path(draft)
+    if not dp.is_absolute():
+        dp = BASE_DIR / draft
+    if not dp.exists():
+        return jsonify({"error": f"找不到草稿: {draft}"}), 404
+    try:
+        res = score_assist.apply_score_draft(str(dp), (data.get("file") or "").strip() or None)
+        return jsonify({"ok": True, **res})
+    except Exception as e:
+        return jsonify({"error": core.friendly_error(e)}), 500
+
+
 # ---------- ③ 文章生成 ----------
 
 @app.route("/api/generate", methods=["POST"])
@@ -762,6 +851,95 @@ def generate():
         })
     except Exception as e:
         return jsonify({"error": core.friendly_error(e)}), 500
+
+
+# ---------- 🚀 一键成稿（评分表候选 → AI 草稿 → 人工核对 → WP 草稿） ----------
+
+@app.route("/api/gen-candidates", methods=["GET"])
+def gen_candidates_api():
+    try:
+        return jsonify({"ok": True, "candidates": gen_assist.load_candidates(limit=100)})
+    except Exception as e:
+        return jsonify({"error": core.friendly_error(e)}), 500
+
+
+@app.route("/api/gen-drafts", methods=["POST"])
+def gen_drafts_api():
+    cfg = load_config()
+    ai = core.resolve_ai_config(cfg)
+    if not ai["api_key"]:
+        return jsonify({"error": f"请先在「配置」页填写 {ai['name']} API Key"}), 400
+    data = request.get_json(force=True) or {}
+    rows = data.get("items")
+    if not isinstance(rows, list) or not rows:
+        return jsonify({"error": "缺少 items（勾选要成稿的选题行）"}), 400
+    try:
+        oks, errs = gen_assist.generate_drafts(cfg, rows[:20])
+        return jsonify({"ok": True, "generated": len(oks), "failed": len(errs),
+                        "drafts": oks, "errors": errs})
+    except Exception as e:
+        return jsonify({"error": core.friendly_error(e)}), 500
+
+
+@app.route("/api/gen-drafts/list", methods=["GET"])
+def gen_drafts_list_api():
+    return jsonify({"ok": True, "drafts": gen_assist.list_drafts()})
+
+
+@app.route("/api/gen-draft/view", methods=["GET"])
+def gen_draft_view_api():
+    meta = (request.args.get("path") or "").strip()
+    mp = Path(meta)
+    if not mp.is_absolute():
+        mp = BASE_DIR / meta
+    if not mp.exists():
+        return jsonify({"error": f"找不到草稿: {meta}"}), 404
+    try:
+        d = json.loads(mp.read_text(encoding="utf-8"))
+        md = Path(d.get("md_path") or mp.with_suffix(".md")).read_text(encoding="utf-8")
+        return jsonify({"ok": True, "topic": d.get("topic", ""), "keyword": d.get("keyword", ""),
+                        "channel": d.get("channel", ""), "created_at": d.get("created_at", ""),
+                        "chars": d.get("chars", 0), "markdown": md,
+                        "source": f"{Path(d.get('source_file') or '').name}#{d.get('source_row')}"})
+    except Exception as e:
+        return jsonify({"error": core.friendly_error(e)}), 500
+
+
+@app.route("/api/gen-draft/publish", methods=["POST"])
+def gen_draft_publish_api():
+    """把成稿写为 WP 草稿（status=draft，绝不直接发布）。"""
+    guard = _demo_guard()
+    if guard:
+        return guard
+    cfg = load_config()
+    data = request.get_json(force=True) or {}
+    meta = (data.get("draft") or "").strip()
+    if not meta:
+        return jsonify({"error": "缺少 draft"}), 400
+    try:
+        return jsonify({"ok": True, **gen_assist.publish_draft(meta, cfg)})
+    except Exception as e:
+        return jsonify({"error": core.friendly_error(e)}), 500
+
+
+@app.route("/api/sync-published", methods=["POST"])
+def sync_published_api():
+    """从 sitemap 同步已发布 URL（只增不删）；可选回填评分表空白 URL 列。"""
+    guard = _demo_guard()
+    if guard:
+        return guard
+    data = request.get_json(force=True) or {}
+    added, total = core.sync_published_urls_from_sitemap(timeout=20)
+    backfill = {"written": None, "tables": None}
+    if data.get("backfill"):
+        try:
+            n, tables = core.backfill_scored_urls_from_published()
+            backfill = {"written": n, "tables": tables}
+        except Exception as e:
+            backfill = {"error": str(e)}
+    return jsonify({"ok": True, "added": added, "total_now": total,
+                    "backfill": backfill,
+                    "hint": "评分表空白「已发布URL」列会按绑定>slug 幂等回填；如需可去⑦面板重新查看 pending"})
 
 
 # ---------- ④ 发布 ----------
@@ -908,6 +1086,154 @@ def analytics():
         return jsonify({"ok": True, "count": len(rows), "rows": rows})
     except Exception as e:
         return jsonify({"error": core.friendly_error(e)}), 500
+
+
+# ---------- 选题↔已发布URL 绑定（效果回填的数据前提） ----------
+
+@app.route("/api/bindings", methods=["GET"])
+def bindings():
+    """已绑定清单 + 待绑定 URL（published_urls 中未映射且未忽略的）。"""
+    return jsonify({
+        "ok": True,
+        "bindings": core._load_topic_bindings(),
+        "pending": core.pending_bind_urls(),
+        "ignores": core._load_bind_ignores(),
+    })
+
+
+@app.route("/api/bindings/bind", methods=["POST"])
+def bind_topic_row():
+    """把某 URL 绑定到评分表的某一行（人工确认一次，之后回填自动对齐）。
+
+    body 二选一：
+      {url, keyword}   —— 关键词在所有候选评分表中定位行；需唯一命中
+      {url, file, row} —— 直接指定（前端多命中时列出候选，点选后走此模式）
+    成功后立即把 URL 写进该行「已发布URL」列（openpyxl 原地改，不动公式）。
+    """
+    guard = _demo_guard()
+    if guard:
+        return guard
+    data = request.get_json(force=True)
+    url = (data.get("url") or "").strip()
+    if not url:
+        return jsonify({"error": "缺少 url"}), 400
+    hits = None
+    file_path = (data.get("file") or "").strip()
+    row = data.get("row")
+    if file_path and row:
+        p = Path(file_path)
+        if not p.is_absolute():
+            p = BASE_DIR / p
+        if not p.exists():
+            return jsonify({"error": f"找不到评分表: {file_path}"}), 404
+        try:
+            import pandas as pd
+            df = pd.read_excel(p)
+            col = "topic" if "topic" in df.columns else "选题"
+            topic = str(df.iloc[int(row) - 2][col]).strip()
+        except Exception as e:
+            return jsonify({"error": f"读取行失败: {core.friendly_error(e)}"}), 400
+        hit = {"file": str(p), "row": int(row), "topic": topic}
+    else:
+        keyword = (data.get("keyword") or "").strip()
+        if not keyword:
+            return jsonify({"error": "需提供 keyword 或 file+row"}), 400
+        hits = core.find_topic_rows(keyword)
+        if not hits:
+            return jsonify({"error": f"没有选题包含关键词「{keyword}」",
+                            "candidates": []}), 404
+        if len(hits) > 1:
+            # 多命中：让使用者点选具体行（防误配）
+            return jsonify({"error": f"关键词命中 {len(hits)} 行，请换更精确的关键词或从候选中指定",
+                            "candidates": hits[:10]}), 409
+        hit = hits[0]
+    b = core.bind_topic(url, hit["topic"])
+    written = core.write_url_cell(Path(hit["file"]), hit["row"], url)
+    return jsonify({"ok": True, "binding": b, "written": written, "hit": hit})
+
+
+@app.route("/api/bindings/unbind", methods=["POST"])
+def unbind_topic_row():
+    guard = _demo_guard()
+    if guard:
+        return guard
+    data = request.get_json(force=True)
+    url = (data.get("url") or "").strip()
+    if not url:
+        return jsonify({"error": "缺少 url"}), 400
+    ok = core.unbind_topic(url)
+    return jsonify({"ok": ok, "removed": url})
+
+
+@app.route("/api/bindings/ignore", methods=["POST"])
+def ignore_binding():
+    """把「本就不需要绑」的 URL（功能页等）加入忽略名单，不再出现在待办里。"""
+    guard = _demo_guard()
+    if guard:
+        return guard
+    data = request.get_json(force=True)
+    url = (data.get("url") or "").strip()
+    reason = (data.get("reason") or "").strip()
+    if not url:
+        return jsonify({"error": "缺少 url"}), 400
+    added = core.ignore_bind_url(url, reason)
+    return jsonify({"ok": True, "added": added, "total": len(core._load_bind_ignores())})
+
+
+@app.route("/api/bindings/unignore", methods=["POST"])
+def unignore_binding():
+    guard = _demo_guard()
+    if guard:
+        return guard
+    data = request.get_json(force=True)
+    url = (data.get("url") or "").strip()
+    if not url:
+        return jsonify({"error": "缺少 url"}), 400
+    removed = core.unignore_bind_url(url)
+    return jsonify({"ok": True, "removed": removed})
+
+
+@app.route("/api/bindings/ignore-preview", methods=["GET"])
+def ignore_preview():
+    """待绑定 URL 的「可忽略」分类预览（只读建议，需人工勾选确认）。"""
+    return jsonify({"ok": True, "items": core.suggest_bind_ignores()})
+
+
+@app.route("/api/bindings/ignore-batch", methods=["POST"])
+def ignore_batch():
+    guard = _demo_guard()
+    if guard:
+        return guard
+    data = request.get_json(force=True)
+    items = data.get("items")
+    if not isinstance(items, list) or not items:
+        return jsonify({"error": "缺少 items"}), 400
+    res = core.batch_ignore_bind_urls(items)
+    return jsonify({"ok": True, "added": res["added"], "skipped": res["skipped"]})
+
+
+@app.route("/api/bindings/suggest", methods=["GET"])
+def binding_suggest():
+    """按真实页面标题推荐评分表候选选题行（只读建议，仍走人工确认绑定）。"""
+    url = (request.args.get("url") or "").strip()
+    if not url:
+        return jsonify({"error": "缺少 url"}), 400
+    try:
+        return jsonify({"ok": True, **core.suggest_topic_candidates(url)})
+    except Exception as e:
+        return jsonify({"ok": True, "title": "", "candidates": [], "error": str(e)})
+
+
+@app.route("/api/review-board", methods=["GET"])
+def review_board_api():
+    """✅ 一键复核台：行动队列 + 待处理页面 + 关注页面效果快照 + 草稿计数（只读）。"""
+    try:
+        return jsonify({"ok": True, **review_board.collect_board()})
+    except Exception as e:
+        return jsonify({"ok": False, "error": core.friendly_error(e),
+                        "summary": {}, "actions": [], "pages": [],
+                        "watched": [], "update_queue": [], "drafts": {},
+                        "bindings_pending": {"total": 0, "urls": []}}), 500
 
 
 # ---------- ⑤+ 效果回填评分表 ----------
@@ -1386,6 +1712,133 @@ def api_update_queue_done():
         return jsonify({"error": core.friendly_error(e)}), 500
 
 
+# ---------- 🔁 旧文更新工作台（AI 修订稿；人工核对后才落 WP 草稿） ----------
+
+@app.route("/api/update-draft", methods=["POST"])
+def update_draft_api():
+    guard = _demo_guard()
+    if guard:
+        return guard
+    cfg = load_config()
+    ai = core.resolve_ai_config(cfg)
+    if not ai["api_key"]:
+        return jsonify({"error": f"请先在「配置」页填写 {ai['name']} API Key"}), 400
+    data = request.get_json(force=True) or {}
+    url = (data.get("url") or "").strip()
+    if not url:
+        return jsonify({"error": "缺少 url"}), 400
+    try:
+        payload = update_assist.build_update_draft(
+            url, cfg, (data.get("reason") or "").strip())
+        saved = update_assist.save_draft(payload)
+        return jsonify({"ok": True, **saved, "draft": payload})
+    except Exception as e:
+        return jsonify({"error": core.friendly_error(e)}), 500
+
+
+@app.route("/api/update-drafts", methods=["GET"])
+def update_drafts_api():
+    return jsonify({"ok": True, "drafts": update_assist.list_drafts()})
+
+
+@app.route("/api/update-draft/view", methods=["GET"])
+def update_draft_view_api():
+    """返回某修订稿的 Markdown 全文（供面板对比预览）。"""
+    path = (request.args.get("path") or "").strip()
+    dp = Path(path)
+    if not dp.is_absolute():
+        dp = BASE_DIR / path
+    if not dp.exists():
+        return jsonify({"error": f"找不到草稿: {path}"}), 404
+    try:
+        d = json.loads(dp.read_text(encoding="utf-8"))
+        return jsonify({"ok": True, "title": d.get("title", ""), "url": d.get("url", ""),
+                        "draft_md": d.get("draft_md", ""),
+                        "original_html_len": d.get("original_html_len", 0),
+                        "created_at": d.get("created_at", "")})
+    except Exception as e:
+        return jsonify({"error": core.friendly_error(e)}), 500
+
+
+@app.route("/api/update-draft/publish", methods=["POST"])
+def update_draft_publish_api():
+    """把修订稿写回原 WP 条目为 draft（不直接发布）。"""
+    guard = _demo_guard()
+    if guard:
+        return guard
+    cfg = load_config()
+    data = request.get_json(force=True) or {}
+    path = (data.get("draft") or "").strip()
+    if not path:
+        return jsonify({"error": "缺少 draft"}), 400
+    dp = Path(path)
+    if not dp.is_absolute():
+        dp = BASE_DIR / path
+    if not dp.exists():
+        return jsonify({"error": f"找不到草稿: {path}"}), 404
+    try:
+        res = update_assist.publish_as_draft(str(dp), cfg)
+        return jsonify(res)
+    except Exception as e:
+        return jsonify({"error": core.friendly_error(e)}), 500
+
+
+# ---------- 🎯 行动队列（统一待办流：聚合各模块「下一步」） ----------
+# 列表为只读聚合；run 仅两个低风险本地/幂等操作（queue_add、submit_sitemap）；
+# AI 草稿写回、发布等动作仍走原有面板入口（人工核对铁律不变）。
+
+@app.route("/api/actions", methods=["GET"])
+def api_actions():
+    """当前待处理动作列表（按优先级排序，已处理的不再出现）。"""
+    try:
+        return jsonify({"ok": True, "actions": action_queue.collect_actions()})
+    except Exception as e:
+        return jsonify({"error": core.friendly_error(e)}), 500
+
+
+@app.route("/api/actions/run", methods=["POST"])
+def api_action_run():
+    """执行一个动作（op=queue_add | submit_sitemap），成功后自动标记完成。"""
+    guard = _demo_guard()
+    if guard:
+        return guard
+    cfg = load_config()
+    body = request.get_json(force=True, silent=True) or {}
+    aid = str(body.get("id") or "")
+    act = next((a for a in action_queue.collect_actions() if a["id"] == aid), None)
+    if not act:
+        return jsonify({"ok": False, "error": "动作不存在或已完成"}), 400
+    op = (act.get("payload") or {}).get("op")
+    try:
+        if op == "queue_add":
+            result = core.add_to_update_queue(act["payload"].get("items") or [])
+        elif op == "submit_sitemap":
+            site_url, cred_path, proxies = _gsc_paths(cfg)
+            if not core.gsc_creds_available(cred_path):
+                return jsonify({"ok": False, "error":
+                                "缺少 GSC 凭据（OAuth token 或服务账号文件均不存在），"
+                                "请先在配置页完成 GSC 授权"}), 400
+            result = core.submit_site_sitemap_to_gsc(
+                site_url, cred_path, wp_url=cfg.get("wp_url"), proxies=proxies)
+        else:
+            return jsonify({"ok": False, "error": f"不支持的动作类型：{op}"}), 400
+    except Exception as e:
+        return jsonify({"error": core.friendly_error(e)}), 500
+    action_queue.mark_done(aid)
+    return jsonify({"ok": True, "result": result})
+
+
+@app.route("/api/actions/done", methods=["POST"])
+def api_action_done():
+    """把动作标记为已处理（用户主动「不再显示」，不执行任何操作）。"""
+    body = request.get_json(force=True, silent=True) or {}
+    aid = str(body.get("id") or "")
+    if not aid:
+        return jsonify({"ok": False, "error": "缺少动作 id"}), 400
+    action_queue.mark_done(aid)
+    return jsonify({"ok": True})
+
+
 @app.route("/api/wc-audit", methods=["POST"])
 def wc_audit():
     """WooCommerce 产品审计：slug/描述/主图/属性/尺码/品牌 + 重复 slug。
@@ -1584,38 +2037,14 @@ def dashboard():
 
 @app.route("/api/review-tips", methods=["GET"])
 def review_tips():
-    """从最近一次流水线报告提取「需要人工处理」清单（总控台复盘提示）。"""
-    pipe_root = DATA_DIR / "pipeline"
-    report = None
-    if pipe_root.exists():
-        for d in sorted((d for d in pipe_root.glob("*") if d.is_dir()), reverse=True):
-            rp = d / "pipeline_report.md"
-            if rp.exists():
-                report = rp
-                break
+    """从最近一次流水线报告提取「需要人工处理」清单（总控台复盘提示）。
+
+    定位与解析统一走 action_queue（行动队列共用同一份逻辑，避免两处漂移）。
+    """
+    report = action_queue.latest_report_path()
     if not report:
         return jsonify({"ok": True, "report": None, "tips": []})
-    txt = report.read_text(encoding="utf-8")
-    section = ""
-    raw = []
-    for line in txt.splitlines():
-        if line.startswith("## "):
-            section = line[3:].strip()
-            continue
-        if "需要人工处理" not in section and not section.startswith("⚠"):
-            continue
-        s = line.strip()
-        if not s:
-            continue
-        if s[0].isdigit() and "." in s[:4]:
-            raw.append(s.split(".", 1)[1].strip())
-        elif s.startswith(("-", "*")):
-            raw.append(s.lstrip("-* ").strip())
-    seen, tips = set(), []
-    for t in raw:
-        if t and t not in seen and len(tips) < 6:
-            seen.add(t)
-            tips.append(t)
+    tips = action_queue.parse_report_tips(report)
     return jsonify({"ok": True, "report": str(report), "tips": tips})
 
 

@@ -404,7 +404,9 @@ button.mini-btn { padding: 2px 8px; font-size: 12px; }
   background: var(--card);
   border-radius: var(--radius);
   padding: 22px 24px;
-  width: min(500px, 90vw);
+  width: min(760px, 94vw);
+  max-height: 90vh;
+  overflow-y: auto;
   box-shadow: 0 10px 30px rgba(0, 0, 0, .25);
 }
 .modal h3 { font-size: 16px; margin-bottom: 10px; }
@@ -648,4 +650,103 @@ table.draft td.before { color: var(--ink2); word-break: break-all; }
   max-height: 320px; overflow: auto; background: #1e1e1e; color: #d4d4d4;
   font-size: 12px; line-height: 1.5; padding: 10px; border-radius: 6px;
   white-space: pre-wrap; word-break: break-all; margin-top: 8px;
+}
+
+/* ---------- Reddit 增长面板 ---------- */
+.mini-card { border: 1px solid #e3e6ea; border-radius: 8px; padding: 10px 12px; margin: 8px 0; background: #fafbfc; min-width: 260px; }
+.reply-pre { white-space: pre-wrap; word-break: break-word; background: #fff; border: 1px solid #eee; border-radius: 6px; padding: 10px; font-size: 12px; line-height: 1.55; max-height: 340px; overflow: auto; margin: 6px 0 0; }
+
+/* ---------- 🎯 行动队列 ---------- */
+.action-row {
+  display: flex; gap: 12px; align-items: flex-start;
+  padding: 10px 2px; border-bottom: 1px dashed var(--border);
+}
+.action-row:last-child { border-bottom: none; }
+.action-main { flex: 1; min-width: 0; }
+.action-title { font-weight: 600; margin-bottom: 2px; }
+.lv-badge {
+  display: inline-block; padding: 1px 7px; border-radius: 10px;
+  font-size: 11px; font-weight: 600; margin-right: 6px;
+  background: #f1f5f9; color: #475569;
+}
+.lv-p0 .lv-badge { background: #fee2e2; color: #b91c1c; }
+.lv-p1 .lv-badge { background: #fef3c7; color: #b45309; }
+.lv-info .lv-badge { background: #eef2ff; color: #4338ca; }
+.action-btns { display: flex; flex-direction: column; gap: 6px; white-space: nowrap; }
+button.mini-btn.ghost { background: transparent; border-color: transparent; color: var(--muted); }
+button.mini-btn.ghost:hover { border-color: var(--border); color: var(--text); }
+.warn-text { color: var(--warn); }
+
+/* ---------- 📎 选题↔URL 绑定（效果回填） ---------- */
+.bind-row { display: flex; gap: 8px; align-items: center; margin: 6px 0; }
+.bind-url {
+  flex: 0 0 300px; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; font-size: 12px; color: var(--muted);
+}
+input.bind-kw {
+  flex: 1; min-width: 0; padding: 5px 8px; font-size: 13px;
+  border: 1px solid var(--border); border-radius: 6px;
+}
+.bind-cand { display: flex; gap: 10px; align-items: flex-start; margin: 8px 0; }
+.bind-cand span { font-size: 13px; line-height: 1.5; }
+
+/* ---------- ✅ 一键复核台 ---------- */
+.chip-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.chip {
+  padding: 4px 12px; border-radius: 999px; background: #f1f5f9;
+  color: #475569; font-size: 13px; white-space: nowrap;
+}
+.chip b { font-size: 14px; }
+.chip-p0 { background: #fee2e2; color: #b91c1c; }
+.chip-p1 { background: #fef3c7; color: #b45309; }
+.chip-info { background: #eef2ff; color: #4338ca; }
+.chip-warn { background: #fff7ed; color: #c2410c; }
+.page-card {
+  border: 1px solid var(--border); border-radius: 8px;
+  padding: 8px 12px; margin: 8px 0; background: #fafbfc;
+}
+.page-url {
+  font-weight: 600; font-size: 13px; word-break: break-all;
+  color: var(--text);
+}
+.page-issue { font-size: 13px; margin-top: 4px; line-height: 1.5; }
+.src-tag {
+  display: inline-block; padding: 1px 7px; border-radius: 4px;
+  font-size: 11px; color: #fff; margin-right: 6px; vertical-align: 1px;
+}
+.src-index { background: #dc2626; }
+.src-update_queue { background: #d97706; }
+.src-merge { background: #7c3aed; }
+.watch-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.watch-table th, .watch-table td {
+  text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border);
+  vertical-align: top; word-break: break-all;
+}
+.watch-table th { color: var(--muted); font-weight: 600; }
+
+/* ---------- 待绑定噪音一键忽略 ---------- */
+.batch-ignore {
+  border: 1px dashed var(--border); border-radius: 8px;
+  padding: 8px 12px; margin-bottom: 10px; background: #f8fafc;
+}
+.batch-group { margin: 6px 0; }
+.batch-all {
+  display: flex; gap: 6px; align-items: center;
+  font-size: 13px; margin-bottom: 4px; cursor: pointer;
+}
+.batch-row {
+  display: flex; gap: 8px; align-items: center;
+  font-size: 12px; color: var(--muted);
+  padding: 2px 0 2px 22px; cursor: pointer;
+}
+.batch-row span { word-break: break-all; }
+#bind-ignore-selected { margin-top: 8px; }
+#bind-ignore-selected:disabled { opacity: .5; cursor: default; }
+
+/* ---------- 旧文更新工作台 ---------- */
+.upd-preview {
+  max-height: 50vh; overflow: auto; white-space: pre-wrap;
+  font-size: 12px; line-height: 1.6; background: #f8fafc;
+  border: 1px solid var(--border); border-radius: 8px;
+  padding: 10px 12px; margin-top: 8px; text-align: left;
 }
