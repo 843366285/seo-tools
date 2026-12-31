@@ -8,3 +8,6 @@ google-auth-oauthlib>=1.1
 flask>=3.0
 pywebview>=5.0
 mcp>=1.2,<2
+
+# License 客户端验签（telemetry.local_verify / 离线宽限裁决）
+cryptography>=42

@@ -21,6 +21,10 @@
     <button id="btn-setup" class="btn-setup" type="button" hidden title="F3/F4 还没接通的外部输入，点击看详情">
       <span id="btn-setup-num">0</span> 项待接入
     </button>
+    <span id="license-status" class="status" hidden style="cursor:pointer"
+          title="订阅与许可状态，点击激活 / 校验">
+      <span class="dot"></span><span id="license-text">许可未知</span>
+    </span>
     <span id="config-status" class="status"><span class="dot"></span>检查配置中…</span>
     <button id="btn-demo" class="btn-ghost" type="button" title="免密钥体验：用预置数据跑通各面板（写站点操作会被停用）">🎮 进入示例模式</button>
     <button id="btn-flow" class="btn-ghost" type="button" title="操作全景 · 五步流水线（页内弹窗）">🧭 流程图</button>
@@ -33,6 +37,8 @@
   🎮 <b>示例模式已开启</b>：采集/生成/AI 建议将使用预置数据；写回、发布类操作已停用。
   <button id="btn-demo-off" type="button">退出示例模式</button>
 </div>
+
+<div id="license-banner" class="demo-banner" hidden></div>
 
 <nav class="tabs">
   <button class="tab active" data-tab="dash">📊 总览</button>

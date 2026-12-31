@@ -16,6 +16,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
+import telemetry  # noqa: E402
 
 
 def load_config():
@@ -54,10 +55,12 @@ def main():
     if not args.url and not args.funnel:
         parser.error("需要 --url（单 URL 收录）或 --funnel（页面级漏斗）")
 
+    import core
+
+    core.ensure_license()
+
     cfg = load_config()
     if args.funnel:
-        import core
-
         site_url, cred_path, proxies = (
             cfg.get("gsc_site_url", "sc-domain:fitfeverwear.com"),
             str(Path(__file__).parent.parent /
@@ -86,6 +89,7 @@ def main():
                 print(f"{'':>28}  └ {r['diagnosis']}")
             if r["top_queries"]:
                 print(f"{'':>28}  └ 词：{' / '.join(r['top_queries'][:3])}")
+        telemetry.safe_emit("gsc.query", len(rows), {"scope": "funnel"})
         return
 
     result = check_index(args.url, cfg)
@@ -100,6 +104,7 @@ def main():
         print(f"  上次抓取: {status['lastCrawlTime']}")
     if result.get("inspectionLink"):
         print(f"  GSC 检查页: {result['inspectionLink']}")
+    telemetry.safe_emit("gsc.query", 1, {"scope": "single"})
 
 
 if __name__ == "__main__":

@@ -1,0 +1,24 @@
+{% extends "appbuilder/base.html" %}
+{% block content %}
+<div class="panel panel-primary">
+  <div class="panel-heading">
+    <h3 class="panel-title"><i class="fa fa-key"></i> License 验签公钥</h3>
+  </div>
+  <div class="panel-body">
+    <p class="text-muted">{{ state }}</p>
+    {% if pem %}
+    <h4>公钥（PEM，可分发给客户端离线验签）</h4>
+    <pre style="white-space: pre-wrap; word-break: break-all;">{{ pem }}</pre>
+    <h4>指纹（SHA-256）</h4>
+    <pre style="white-space: pre-wrap; word-break: break-all;">{{ fingerprint }}</pre>
+    <div class="alert alert-info">
+      用法：客户端内置该公钥（或其指纹）校验 License JWT 签名；私钥仅保存在服务端
+      （环境变量 <code>LICENSE_SIGNING_KEY</code> 或 <code>cloud/.license_ed25519</code>），
+      <strong>永不导出</strong>。密钥轮换须同时更新客户端。
+    </div>
+    {% else %}
+    <div class="alert alert-danger">无法读取签名密钥，请检查服务端配置。</div>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

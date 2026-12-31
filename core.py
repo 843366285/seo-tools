@@ -4337,3 +4337,35 @@ def setup_status(cfg=None, site_url=FT_SITE_URL, use_cache=True):
         "deferred": counts["deferred"],
         "checked_at": time.strftime("%Y-%m-%d %H:%M"),
     }
+
+
+# ---------------------------------------------------------------------------
+# License 准入（总后台 §9.3 / §2.6）
+# ---------------------------------------------------------------------------
+
+class LicenseRequired(Exception):
+    """cloud 模式下无有效许可：未激活 / 已过期且超宽限 / 套餐低于所需。
+
+    仅在 license_mode=cloud 时可能抛出；off（默认）永不触发。
+    """
+
+    def __init__(self, message, status=None):
+        super().__init__(message)
+        self.status = status
+
+
+def ensure_license(plan_required=None, *, cfg=None, warn_only=False):
+    """任务入口 guard（§9.3）：不动任何业务函数契约，只在任务入口包一层。
+
+    - ``license_mode=off``（默认）直接放行，零感知、零联网；
+    - ``cloud`` 在线校验，失败按本地缓存裁决宽限；
+    - 无有效许可时抛 ``LicenseRequired``（``warn_only=True`` 则只返回状态）。
+    """
+    import telemetry
+
+    if telemetry.get_license_mode(cfg) != "cloud":
+        return telemetry.LicenseStatus(mode="off", allowed=True, reason="local-only 放行")
+    status = telemetry.refresh(cfg=cfg)
+    if not status.allowed and not warn_only:
+        raise LicenseRequired(status.reason or "许可无效", status)
+    return status

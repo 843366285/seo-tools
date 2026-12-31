@@ -1,0 +1,89 @@
+{% extends "appbuilder/base.html" %}
+{% block content %}
+<div class="panel panel-primary">
+  <div class="panel-heading">
+    <h3 class="panel-title"><i class="fa fa-building"></i> 租户档案 · {{ data.name }}</h3>
+  </div>
+  <div class="panel-body">
+    <p class="text-muted">
+      slug: {{ data.slug }} · 状态: <b>{{ data.status }}</b> ·
+      创建: {{ data.created_at }}{% if data.source_campaign %} · 渠道: {{ data.source_campaign }}{% endif %}
+    </p>
+    {% if data.note %}<p>运营备注：{{ data.note }}</p>{% else %}<p class="text-muted">暂无运营备注（可在「租户」列表编辑 note）。</p>{% endif %}
+  </div>
+</div>
+
+<div class="row">
+  <div class="col-md-6">
+    <div class="panel panel-default">
+      <div class="panel-heading"><b>订阅与 License</b></div>
+      <div class="panel-body">
+        {% set s = data.subscription %}
+        {% if s %}
+        <p>方案：<b>{{ s.plan_code }}</b>（{{ s.plan_name }}）· 状态 {{ s.status }} ·
+           周期 {{ s.period_start[:10] }} ~ {{ s.period_end[:10] }} ·
+           自动续费 {{ '开' if s.auto_renew else '关' }}</p>
+        {% else %}<p class="text-danger">无进行中订阅</p>{% endif %}
+        <table class="table table-condensed">
+          <thead><tr><th>License</th><th>域名白名单</th><th>到期</th></tr></thead>
+          <tbody>
+            {% for l in data.licenses %}
+            <tr>
+              <td class="text-muted">{{ l.license_id[:8] }}…</td>
+              <td>{{ l.domains | join(', ') or '—' }}</td>
+              <td>{{ l.expires_at[:10] }}{% if l.revoked_at %} <span class="label label-danger">已吊销</span>{% endif %}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="panel panel-default">
+      <div class="panel-heading"><b>本地客户档案（data/profiles）</b></div>
+      <div class="panel-body">
+        {% if data.profile %}
+        <p>文件：<code>{{ data.profile.profile_file }}</code><br>
+           站点：{{ data.profile.site_url or '—' }}<br>
+           绑定时间：{{ data.profile.linked_at }}</p>
+        {% else %}
+        <p class="text-muted">未平移。可在「租户」列表选中后执行「平移本地 profile」action（取首个在册域名匹配 <code>data/profiles/&lt;domain&gt;.json</code>）。</p>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+
+  <div class="col-md-6">
+    <div class="panel panel-default">
+      <div class="panel-heading"><b>成员席位（{{ data.members | length }}）</b></div>
+      <div class="panel-body">
+        <table class="table table-condensed">
+          <thead><tr><th>邮箱</th><th>角色</th><th>加入</th></tr></thead>
+          <tbody>
+            {% for m in data.members %}
+            <tr><td>{{ m.email }}</td><td><span class="label label-info">{{ m.role }}</span></td>
+                <td class="text-muted">{{ m.joined_at[:10] }}</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="panel panel-default">
+      <div class="panel-heading"><b>当日额度</b></div>
+      <div class="panel-body">
+        <table class="table table-condensed">
+          <thead><tr><th>metric</th><th class="text-right">used</th><th class="text-right">limit</th><th class="text-right">left</th></tr></thead>
+          <tbody>
+            {% for metric, q in data.quota.items() %}
+            <tr><td>{{ metric }}</td><td class="text-right">{{ q.used }}</td>
+                <td class="text-right">{{ q.limit if q.limit is not none else '不限' }}</td>
+                <td class="text-right">{{ q.left if q.left is not none else '—' }}</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}

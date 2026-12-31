@@ -29,3 +29,15 @@ dist/
 
 # spec 构建时生成的随包版本信息（不入库）
 build_info.json
+
+# cloud 子项目本地密钥（.env 含明文口令、.license_ed25519 是 Ed25519 签名私钥，均不入库）
+cloud/.env
+cloud/.license_ed25519
+
+# cloud 运行产物（分区归档/备份/日志，不入库）
+cloud/archive/
+cloud/backups/
+cloud/logs/
+
+# cloud 对象存储本地根（§10.3）
+cloud/var/

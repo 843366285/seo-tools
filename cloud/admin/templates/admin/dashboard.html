@@ -1,0 +1,164 @@
+{% extends "appbuilder/base.html" %}
+{% block content %}
+<div class="panel panel-primary">
+  <div class="panel-heading">
+    <h3 class="panel-title"><i class="fa fa-line-chart"></i> 运营看板</h3>
+  </div>
+  <div class="panel-body">
+    <p class="text-muted">
+      窗口：{{ data.window.start }} ~ {{ data.window.end }}（近 {{ data.window.days }} 天）·
+      数据源：daily_metrics / quota_daily 聚合表（由 aggregate_daily.py 每日重跑生成，只读，不扫 events 大表）
+      {% if data.freshness %}· 聚合更新时间：{{ data.freshness }}{% else %}· <strong class="text-danger">尚无聚合数据，请先运行 aggregate_daily.py</strong>{% endif %}
+    </p>
+
+    <div class="row">
+      <div class="col-md-6">
+        <div class="panel panel-default">
+          <div class="panel-heading"><b>注册转化漏斗</b>（窗口内去重租户数）</div>
+          <div class="panel-body">
+            <table class="table table-condensed">
+              <thead><tr><th>阶段</th><th class="text-right">租户数</th><th>备注</th></tr></thead>
+              <tbody>
+                {% for s in data.funnel %}
+                <tr>
+                  <td>{{ s.stage }}</td>
+                  <td class="text-right">{{ s.tenants if s.tenants is not none else '—' }}</td>
+                  <td class="text-muted">{{ s.note or '' }}</td>
+                </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="panel panel-default">
+          <div class="panel-heading"><b>试用 → 付费</b></div>
+          <div class="panel-body">
+            {% set c = data.conversion %}
+            <table class="table table-condensed">
+              <tbody>
+                <tr><td>在用试用租户</td><td class="text-right">{{ c.trial_tenants }}</td></tr>
+                <tr><td>付费租户（非 trial）</td><td class="text-right">{{ c.paid_tenants }}</td></tr>
+                <tr><td><strong>转化率</strong>（付费 / 全部在用）</td>
+                    <td class="text-right">{{ ('%.1f%%' % (c.rate * 100)) if c.rate is not none else '—' }}</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="panel panel-default">
+          <div class="panel-heading"><b>月活租户数（MAU）</b></div>
+          <div class="panel-body">
+            <table class="table table-condensed">
+              <tbody>
+                <tr><td>近 30 天活跃</td><td class="text-right">{{ data.mau.d30.active_tenants }}</td></tr>
+                <tr><td>近 7 天活跃</td><td class="text-right">{{ data.mau.d7.active_tenants }}</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="panel panel-default">
+          <div class="panel-heading"><b>GSC 效果汇总</b>（近 30 天）</div>
+          <div class="panel-body">
+            <p>GSC 查询调用：<strong>{{ data.gsc.calls_30d }}</strong> 次</p>
+            {% if data.gsc.by_day %}
+            <table class="table table-condensed">
+              <thead><tr><th>日期</th><th class="text-right">调用数</th></tr></thead>
+              <tbody>
+                {% for r in data.gsc.by_day[-14:] %}
+                <tr><td>{{ r.day }}</td><td class="text-right">{{ r.value }}</td></tr>
+                {% endfor %}
+              </tbody>
+            </table>
+            {% endif %}
+            <p class="text-muted">{{ data.gsc.note }}</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="col-md-6">
+        <div class="panel panel-default">
+          <div class="panel-heading"><b>额度消耗 TOP10</b>（近 30 天）</div>
+          <div class="panel-body">
+            {% if data.quota_top %}
+            <table class="table table-condensed">
+              <thead><tr><th>租户</th><th>套餐</th><th class="text-right">消耗</th></tr></thead>
+              <tbody>
+                {% for r in data.quota_top %}
+                <tr><td>{{ r.name }}</td><td>{{ r.plan }}</td><td class="text-right">{{ r.used }}</td></tr>
+                {% endfor %}
+              </tbody>
+            </table>
+            {% else %}
+            <p class="text-muted">暂无消耗数据（quota_daily 无记录）。</p>
+            {% endif %}
+          </div>
+        </div>
+
+        <div class="panel panel-default">
+          <div class="panel-heading"><b>流失预警</b></div>
+          <div class="panel-body">
+            {% set ch = data.churn %}
+            <h5>许可证 7 天内到期且无付费订阅（{{ ch.expiring_licenses|length }}）</h5>
+            {% if ch.expiring_licenses %}
+            <ul>
+              {% for r in ch.expiring_licenses %}
+              <li>{{ r.name }} — {{ r.expires_at }}</li>
+              {% endfor %}
+            </ul>
+            {% else %}<p class="text-muted">无</p>{% endif %}
+
+            <h5>连续 7 天无任何上报（历史活跃过，{{ ch.silent_tenants|length }}）</h5>
+            {% if ch.silent_tenants %}
+            <ul>
+              {% for r in ch.silent_tenants %}
+              <li>{{ r.name }}</li>
+              {% endfor %}
+            </ul>
+            {% else %}<p class="text-muted">无</p>{% endif %}
+
+            <h5>额度耗尽未续（近 7 天日均 ≥ 限额 90%，{{ ch.exhausted_tenants|length }}）</h5>
+            {% if ch.exhausted_tenants %}
+            <table class="table table-condensed">
+              <thead><tr><th>租户</th><th class="text-right">近7日日均</th><th class="text-right">峰值</th><th class="text-right">SERP 限额</th></tr></thead>
+              <tbody>
+                {% for r in ch.exhausted_tenants %}
+                <tr><td>{{ r.name }}</td><td class="text-right">{{ r.avg_used_7d }}</td>
+                    <td class="text-right">{{ r.peak_used }}</td><td class="text-right">{{ r.serp_limit }}</td></tr>
+                {% endfor %}
+              </tbody>
+            </table>
+            {% else %}<p class="text-muted">无</p>{% endif %}
+          </div>
+        </div>
+
+        <div class="panel panel-default">
+          <div class="panel-heading"><b>异常 / 失败排行</b>（近 30 天）</div>
+          <div class="panel-body">
+            {% if data.quality.by_metric %}
+            <table class="table table-condensed">
+              <thead><tr><th>事件</th><th class="text-right">次数</th></tr></thead>
+              <tbody>
+                {% for r in data.quality.by_metric %}
+                <tr><td>{{ r.label }}（{{ r.metric }}）</td><td class="text-right">{{ r.value }}</td></tr>
+                {% endfor %}
+              </tbody>
+            </table>
+            {% else %}
+            <p class="text-muted">暂无质量/异常事件上报（quality.* 合计 {{ data.quality.events_30d }} 次）。{{ data.quality.note }}</p>
+            {% endif %}
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="alert alert-info">
+      <b>指标目录</b>（新增 metric 在 <code>cloud/dashboard/catalog.py</code> 登记即自动归类）：
+      {% for m, info in data.catalog.items() %}
+      <span class="label label-default" title="{{ info.category }}">{{ info.label }} <code>{{ m }}</code></span>
+      {% endfor %}
+    </div>
+  </div>
+</div>
+{% endblock %}

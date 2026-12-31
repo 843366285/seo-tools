@@ -1,0 +1,36 @@
+{% extends "appbuilder/base.html" %}
+{% block content %}
+<div class="panel panel-primary">
+  <div class="panel-heading"><h3 class="panel-title"><i class="fa fa-paint-brush"></i> 平台品牌</h3></div>
+  <div class="panel-body">
+    {% if error %}<div class="alert alert-danger">{{ error }}</div>{% endif %}
+    <p class="text-muted">
+      平台层默认值（<code>sys_flags brand.*</code>），租户级覆盖请在「白标品牌」表操作。
+      保存即写审计 <code>brand.platform</code>。
+    </p>
+    <form method="post" action="{{ url_for('BrandView.index') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      {% for key in ['name', 'tagline', 'logo_url', 'primary_color', 'home_url', 'signup_headline'] %}
+      <div class="form-group">
+        <label>{{ labels[key] }}</label>
+        <input type="text" class="form-control" name="{{ key }}"
+               value="{{ brand.get(key, '') or '' }}"
+               placeholder="{{ placeholders.get(key, '') }}">
+      </div>
+      {% endfor %}
+      <button type="submit" class="btn btn-primary">保存</button>
+    </form>
+  </div>
+</div>
+
+<div class="panel panel-default">
+  <div class="panel-heading"><b>当前生效（API <code>GET /v1/brand</code> 输出）</b></div>
+  <div class="panel-body">
+    <table class="table table-condensed">
+      {% for key in ['name', 'tagline', 'logo_url', 'primary_color', 'home_url', 'signup_headline'] %}
+      <tr><th style="width:160px">{{ labels[key] }}</th><td>{{ brand.get(key, '') or '—' }}</td></tr>
+      {% endfor %}
+    </table>
+  </div>
+</div>
+{% endblock %}

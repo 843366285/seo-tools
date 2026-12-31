@@ -1,0 +1,3 @@
+# §10.3 对象存储可选依赖：仅当 STORAGE_BACKEND=s3 时需要。
+# 安装：pip install -r cloud/storage/requirements.txt
+boto3>=1.34

@@ -165,6 +165,18 @@ def start_app(port):
         log(f"拉起 app.py 失败：{e}")
 
 
+def _flush_telemetry():
+    """顺带上报遥测队列（§9.7）：off 模式 no-op；cloud 模式失败保留等下轮。"""
+    try:
+        import telemetry
+
+        sent, remaining = telemetry.flush()
+        if sent or remaining:
+            log(f"遥测上报 {sent} 条（队列剩余 {remaining}）")
+    except Exception as e:  # noqa: BLE001 看门狗主流程不受影响
+        log(f"遥测上报失败（忽略）：{e}")
+
+
 def wait_healthy(port, timeout=40):
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -198,6 +210,7 @@ def main():
     while True:
         if health_ok(port):
             fails = 0
+            _flush_telemetry()
         else:
             fails += 1
             log(f"第 {fails} 次探测失败（{'端口在听但不响应' if port_listening(port) else '端口无监听'}）")

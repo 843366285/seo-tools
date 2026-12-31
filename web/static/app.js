@@ -82,6 +82,142 @@ async function checkConfig() {
   }
 }
 
+// ---------- 顶栏「订阅 / 许可」胶囊（总后台 §9.5）----------
+function _licQuotaRows(quota) {
+  const entries = Object.entries(quota || {});
+  if (!entries.length) {
+    return '<p class="hint">暂无额度信息（激活并联网校验后展示）。</p>';
+  }
+  return '<table class="tbl"><thead><tr><th>额度项</th><th>上限</th></tr></thead><tbody>' +
+    entries.map(([k, v]) =>
+      `<tr><td>${k}</td><td>${v === null || v === -1 ? "不限" : v}</td></tr>`).join("") +
+    "</tbody></table>";
+}
+
+function _licStatusLine(st) {
+  if (st.mode !== "cloud") {
+    return "当前为 <b>本地模式</b>（未启用云端许可），全部功能离线可用。";
+  }
+  if (!st.activated) return "尚未激活云端许可：输码或粘贴 token 即可激活。";
+  const bits = [`套餐 <b>${st.plan || "—"}</b>`];
+  if (st.expires_at) bits.push(`到期 ${String(st.expires_at).slice(0, 10)}`);
+  if (st.grace_until) bits.push(`宽限至 ${String(st.grace_until).slice(0, 10)}`);
+  if (st.tenant_id) bits.push(`租户 ${String(st.tenant_id).slice(0, 8)}…`);
+  if (st.domains && st.domains.length) bits.push(`域名 ${st.domains.join("、")}`);
+  let line = bits.join(" · ");
+  if (st.readonly) line += ' · <span class="err">宽限期（只读）：可看历史，不可跑新任务</span>';
+  return line;
+}
+
+function renderLicenseModal(st) {
+  const canRefresh = st.mode === "cloud";
+  const body = `
+    <p>${_licStatusLine(st)}</p>
+    ${st.mode === "cloud" && st.activated ? _licQuotaRows(st.quota) : ""}
+    ${canRefresh ? '<button id="lic-refresh" type="button">立即联网校验</button>' : ""}
+    <details class="lic-activate" ${!st.activated ? "open" : ""}>
+      <summary>激活 / 切换许可</summary>
+      <label>邀请码 <input id="lic-code" type="text" placeholder="INV-XXXX-XXXX"></label>
+      <label>邮箱 <input id="lic-email" type="text" placeholder="you@example.com"></label>
+      <button id="lic-act-code" type="button">输码激活</button>
+      <hr>
+      <label>或粘贴许可 token <input id="lic-token" type="text" placeholder="eyJ…（总后台签发）"></label>
+      <button id="lic-act-token" type="button">token 激活</button>
+      <label>授权服务地址（可选）<input id="lic-apibase" type="text" placeholder="${st.api_base || "http://127.0.0.1:8070"}"></label>
+    </details>
+    <p class="hint">激活后可在「帮助中心 → 运行日志」查看细节；离线时按本地缓存的宽限期裁决。</p>`;
+  showModal("订阅与许可", body, true, {
+    okLabel: "关闭", cancelLabel: null,
+    onOk: () => closeModal(),
+  });
+  $("lic-act-code").onclick = () => _licActivate({
+    code: $("lic-code").value.trim(), email: $("lic-email").value.trim(),
+  });
+  $("lic-act-token").onclick = () => _licActivate({ token: $("lic-token").value.trim() });
+  if (canRefresh) {
+    $("lic-refresh").onclick = async () => {
+      try {
+        const r = await post("/api/license/refresh", {});
+        await loadLicenseStatus();
+        _setLicenseBanner(r.status || r);
+        renderLicenseModal(r.status || r);
+      } catch (e) {
+        alert(`校验失败：${e.message}`);
+      }
+    };
+  }
+}
+
+async function _licActivate(payload) {
+  const baseEl = $("lic-apibase");
+  if (baseEl && baseEl.value.trim()) payload.api_base = baseEl.value.trim();
+  try {
+    if ((!payload.code || !payload.email) && !payload.token) {
+      alert("请填写邀请码与邮箱，或粘贴许可 token");
+      return;
+    }
+    const st = await post("/api/license/activate", payload);
+    await loadLicenseStatus();
+    renderLicenseModal(st);
+  } catch (e) {
+    alert(`激活失败：${e.message}`);
+  }
+}
+
+function _setLicenseBanner(st) {
+  const b = $("license-banner");
+  if (!b || !st) return;
+  let msg = "";
+  if (st.mode === "cloud") {
+    if (st.readonly) {
+      const g = String(st.grace_until || "").slice(0, 10);
+      msg = `⚠️ <b>许可宽限期（只读）</b>：宽限至 ${g || "—"}，可查看历史数据，不可运行新任务。`;
+    } else if (!st.activated) {
+      msg = '⚠️ <b>未激活云端许可</b>：点击顶栏「许可状态」胶囊输码或粘贴 token 激活。';
+    }
+  }
+  if (msg) { b.innerHTML = msg; b.hidden = false; } else { b.hidden = true; }
+}
+
+async function loadLicenseStatus() {
+  const box = $("license-status");
+  if (!box) return;
+  try {
+    const st = await api("/api/license/status");
+    const txt = $("license-text");
+    box.hidden = false;
+    box.classList.remove("ok", "err");
+    _setLicenseBanner(st);
+    if (st.mode !== "cloud") {
+      txt.textContent = "本地模式（未启用许可）";
+      box.title = "默认离线运行；多点位/额度管控可在总后台激活";
+      return;
+    }
+    if (!st.activated) {
+      txt.textContent = "云端许可：未激活";
+      box.classList.add("err");
+      box.title = "点击激活";
+      return;
+    }
+    const end = st.expires_at ? " · 至 " + String(st.expires_at).slice(0, 10) : "";
+    txt.textContent = `订阅：${st.plan || "已激活"}${end}`;
+    box.classList.add(st.readonly ? "err" : "ok");
+    box.title = st.reason || "许可有效";
+  } catch (e) {
+    box.hidden = false;
+    $("license-text").textContent = "许可状态读取失败";
+    box.classList.add("err");
+  }
+}
+
+if ($("license-status")) {
+  $("license-status").addEventListener("click", () => {
+    api("/api/license/status").then(renderLicenseModal).catch((e) => {
+      showModal("订阅与许可", `<p>许可状态读取失败：${e.message}</p>`, false);
+    });
+  });
+}
+
 // ---------- 配置页 ----------
 // 预设由后端 /api/config 下发，保持前后端一致
 let PROVIDER_PRESETS = {};
@@ -3138,6 +3274,7 @@ loadDemoBanner();
 loadDashboard();
 loadProfiles();
 loadConfig();
+loadLicenseStatus();
 loadSkillStatus();
 loadSetupStatus().then(() => {
   // 首次打开默认弹「帮助中心」（手册直达 + 运行日志），不再抢屏弹待接入项详情；

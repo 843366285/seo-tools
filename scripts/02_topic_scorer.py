@@ -11,6 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 import core  # noqa: E402
+import telemetry  # noqa: E402
 
 
 def main():
@@ -18,6 +19,8 @@ def main():
     parser.add_argument("--input", default="data/serp_raw.xlsx")
     parser.add_argument("--output", default="data/topics_scored.xlsx")
     args = parser.parse_args()
+
+    core.ensure_license()
 
     out = core.score_topics(args.input, args.output)
     print(f"已生成评分表 → {out}")
@@ -29,6 +32,7 @@ def main():
         "表尾追踪列（已发布URL / 收录? / 排名 / 展示次数 / 点击次数 / 询盘数）"
         "为 Step 6 回填列，发布后 7/14 天填"
     )
+    telemetry.safe_emit("topic.scored", 1, {"output": str(out)})
 
 
 if __name__ == "__main__":

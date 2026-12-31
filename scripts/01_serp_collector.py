@@ -17,6 +17,7 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 import core  # noqa: E402
+import telemetry  # noqa: E402
 
 
 def load_config():
@@ -84,6 +85,8 @@ def main():
     parser.add_argument("--hl", default="en", help="Google 语言代码")
     args = parser.parse_args()
 
+    core.ensure_license()
+
     if args.queries:
         queries = args.queries
     elif args.seed:
@@ -131,6 +134,7 @@ def main():
         off = int((~org["on_channel"].fillna(True).astype(bool)).sum())
         if off:
             print(f"提示：{off}/{len(org)} 条 organic 结果为站外结果（on_channel=False），评分时会自动剔除")
+    telemetry.safe_emit("serp.call", len(queries), {"rows": len(df), "seed": args.seed or ""})
 
 
 if __name__ == "__main__":
