@@ -41,6 +41,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
 import core  # noqa: E402
+import telemetry  # noqa: E402
 
 import pandas as pd  # noqa: E402
 
@@ -518,7 +519,10 @@ def generate_report(results, output_dir):
     if gsc_results:
         gsc = gsc_results[0]
         if gsc["status"] == "ok":
-            lines.append(f"共检查 **{gsc['total']}** 个 URL，成功 {gsc['ok']} 个，失败 {gsc['error']} 个")
+            _sum = f"共检查 **{gsc['total']}** 个 URL，成功 {gsc['ok']} 个，失败 {gsc['error']} 个"
+            if gsc.get("cached"):
+                _sum += f"（另 {gsc['cached']} 条为 24h 缓存命中）"
+            lines.append(_sum)
             lines.append(f"")
             lines.append("| URL | 判定 | 覆盖状态 | 上次抓取 |")
             lines.append("|---|---|---|---|")
@@ -526,7 +530,9 @@ def generate_report(results, output_dir):
             report_file = PROJECT_ROOT / gsc["file"]
             details = json.loads(report_file.read_text(encoding="utf-8"))
             for d in details:
-                if d["status"] == "ok":
+                # cached = 24h 缓存命中，字段与 ok 一致，同样按明细展示
+                # （旧逻辑只认 ok，缓存命中会被误渲染成 ❌）
+                if d["status"] in ("ok", "cached"):
                     lines.append(
                         f"| {d['url']} | {d.get('verdict', 'N/A')} | "
                         f"{d.get('coverageState', 'N/A')} | {d.get('lastCrawlTime', 'N/A')} |"
@@ -620,6 +626,8 @@ def main():
     parser.add_argument("--skip-backfill", action="store_true", help="跳过 ⑤+ 效果回填")
     parser.add_argument("--output-dir", help="输出目录（默认 data/pipeline/YYYY-MM-DD）")
     args = parser.parse_args()
+
+    core.ensure_license()
 
     # 输出目录
     if args.output_dir:
@@ -723,10 +731,17 @@ def main():
                 })
     else:
         # 跳过采集时，尝试找已有的最新采集文件
+        # 注意：必须按 mtime 倒序挑（而不是按路径字符串倒序）——
+        # 否则 "manual-demo" 的字典序大于 "2026-xx-xx"，会选中演示目录的旧数据，
+        # 把当天的评分表覆盖成过期选题。演示目录一并排除。
         for s in seeds:
             safe_name = "".join(c if c.isalnum() else "_" for c in s["seed"]).strip("_")
             candidates = sorted(
-                (PROJECT_ROOT / "data" / "pipeline").glob(f"**/serp_raw_{safe_name}.xlsx"),
+                (
+                    p for p in (PROJECT_ROOT / "data" / "pipeline").glob(f"**/serp_raw_{safe_name}.xlsx")
+                    if "manual-demo" not in p.parts
+                ),
+                key=lambda p: p.stat().st_mtime,
                 reverse=True,
             )
             if candidates:
@@ -843,6 +858,12 @@ def main():
     print(f"   报告: {report_path.relative_to(PROJECT_ROOT)}")
     print(f"   日志: {log_path.relative_to(PROJECT_ROOT)}")
     print(f"{'=' * 60}")
+
+    telemetry.safe_emit("pipeline.done", 1, {"results": len(results)})
+    try:
+        telemetry.flush()
+    except Exception:
+        pass
 
     # 恢复原始 stdout/stderr，再关闭日志文件
     sys.stdout = _orig_stdout

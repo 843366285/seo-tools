@@ -27,6 +27,24 @@ from mcp.server.fastmcp import FastMCP  # noqa: E402
 
 mcp = FastMCP("fitfeverwear-serper")
 
+
+def _licensed(fn):
+    """工具入口许可校验（总后台 §9.8）。
+
+    license_mode=off（默认）直接放行，零感知；cloud 模式无有效许可时抛
+    LicenseRequired，拒绝本次调用（只读查看类工具不套此装饰器）。
+    不改变函数签名：functools.wraps 保留原签名供 FastMCP 生成 schema。
+    """
+    import functools
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        core.ensure_license()
+        return fn(*args, **kwargs)
+
+    return wrapper
+
+
 _ENV_MAP = {"serper": "SERPER_API_KEY", "serpbase": "SERPBASE_API_KEY"}
 
 
@@ -105,6 +123,7 @@ def serper_dorks(
 
 
 @mcp.tool()
+@_licensed
 def serper_search(
     query: str,
     gl: str = "us",
@@ -148,6 +167,7 @@ def serper_search(
 
 
 @mcp.tool()
+@_licensed
 def serper_collect(
     seed: str = "",
     mode: str = "standard",
@@ -210,6 +230,7 @@ def serper_collect(
 
 
 @mcp.tool()
+@_licensed
 def tech_check_page(
     url: str,
     strategy: str = "mobile",
@@ -254,6 +275,7 @@ def tech_check_page(
 
 
 @mcp.tool()
+@_licensed
 def wc_product_audit(
     status: str = "any",
     brand: str = "",
@@ -281,6 +303,7 @@ def wc_product_audit(
 
 
 @mcp.tool()
+@_licensed
 def gsc_page_funnel(days: int = 28, site_url: str = "") -> dict:
     """页面级漏斗（Google Search Console）：每页曝光/点击/CTR/排名 + Top 查询。
 
@@ -307,6 +330,7 @@ def gsc_page_funnel(days: int = 28, site_url: str = "") -> dict:
 
 
 @mcp.tool()
+@_licensed
 def gsc_check_index(url: str, site_url: str = "") -> dict:
     """查一个 URL 在 Google 的收录状态（URL Inspection）。只读、单次调用。"""
     cfg = _load_cfg()
@@ -321,6 +345,7 @@ def gsc_check_index(url: str, site_url: str = "") -> dict:
 
 
 @mcp.tool()
+@_licensed
 def site_baseline(limit: int = 10) -> dict:
     """对 data/published_urls.txt 里的页面批量跑确定性技术体检（不含 PSI）。
 
@@ -390,6 +415,7 @@ def _score_one(target, seed_label, out_name):
 
 
 @mcp.tool()
+@_licensed
 def topics_score(seed: str = "", input_file: str = "", seeds_file: str = "") -> dict:
     """本地选题评分（8 维打分表）：SERP 原始表 → 带公式的评分表 xlsx。
 
@@ -435,6 +461,7 @@ def topics_score(seed: str = "", input_file: str = "", seeds_file: str = "") -> 
 
 
 @mcp.tool()
+@_licensed
 def wp_publish_draft(title: str, content_md: str, status: str = "draft",
                      category_id: int = 0) -> dict:
     """把文章发到 WordPress（默认 draft 草稿）。
@@ -476,6 +503,7 @@ def wp_publish_draft(title: str, content_md: str, status: str = "draft",
 
 
 @mcp.tool()
+@_licensed
 def ai_alt_suggest(limit: int = 0, all_weak: bool = False) -> dict:
     """扫描 WooCommerce 产品图 alt，AI 起草英文替代文本（只出建议，不写回）。
 
@@ -499,6 +527,7 @@ def ai_alt_suggest(limit: int = 0, all_weak: bool = False) -> dict:
 
 
 @mcp.tool()
+@_licensed
 def ai_meta_suggest(types: str = "post,page,product", limit: int = 0,
                     no_html: bool = False) -> dict:
     """扫描 WordPress 条目的 Rank Math description，AI 起草 ≤155 字符描述（只出建议）。
@@ -523,6 +552,7 @@ def ai_meta_suggest(types: str = "post,page,product", limit: int = 0,
 
 
 @mcp.tool()
+@_licensed
 def ai_content_inventory(urls_file: str = "data/published_urls.txt",
                          limit: int = 0) -> dict:
     """已发布页内容盘点（只读）：标题/H1/描述/字数/Schema + GSC 漏斗 + AI 主题聚类。
@@ -549,6 +579,7 @@ def ai_content_inventory(urls_file: str = "data/published_urls.txt",
 
 
 @mcp.tool()
+@_licensed
 def reddit_prospects(limit: int = 20, queries: str = "",
                      playbook: bool = False, subreddits: str = "",
                      max_age_days: int = 0) -> dict:
@@ -584,6 +615,7 @@ def reddit_prospects(limit: int = 20, queries: str = "",
 
 
 @mcp.tool()
+@_licensed
 def reddit_title_suggest(url: str = "", urls_file: str = "data/published_urls.txt",
                          limit: int = 3) -> dict:
     """⑰ AI 把已发布页 SEO 标题改写成 Reddit 原生讨论体标题 + 摘要（只出草稿）。
@@ -614,6 +646,7 @@ def reddit_title_suggest(url: str = "", urls_file: str = "data/published_urls.tx
 
 
 @mcp.tool()
+@_licensed
 def reddit_spider_checklist(redo: bool = False,
                             urls_file: str = "data/published_urls.txt") -> dict:
     """⑰ 引蜘蛛闭环（截图④）：扫台账「已发」的 Reddit 帖，生成三件套清单。
@@ -648,6 +681,7 @@ def fb_group_roster() -> dict:
 
 
 @mcp.tool()
+@_licensed
 def fb_group_draft(group: str, source: str) -> dict:
     """⑰ 生成一篇 Facebook 群组帖草稿（80-200 词，正文不带链接）。
 

@@ -13,6 +13,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 import core  # noqa: E402
+import telemetry  # noqa: E402
 
 
 def load_config():
@@ -37,6 +38,8 @@ def main():
                         help="发布渠道：google 写长文；facebook/reddit/quora 写对应文体")
     args = parser.parse_args()
 
+    core.ensure_license()
+
     cfg = load_config()
     if args.provider:
         cfg["ai_provider"] = args.provider
@@ -60,6 +63,7 @@ def main():
     print(f"已生成 → {out}（渠道：{core.CHANNEL_SPECS[args.channel]['name']}）")
     print("-" * 60)
     print(article[:600])
+    telemetry.safe_emit("ai.article", 1, {"channel": args.channel})
 
 
 if __name__ == "__main__":

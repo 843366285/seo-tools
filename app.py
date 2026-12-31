@@ -272,6 +272,112 @@ def update_config():
     return jsonify({"ok": True})
 
 
+# ---------- License / 订阅（总后台 §9.5）----------
+# 契约冻结：本期激活走本地邀请码服务（cloud.invitations.redeem），不新增远端激活接口；
+# 也支持直接粘贴总后台签发的 token（离线交付场景）。状态缓存由 telemetry 维护。
+
+def _license_status_payload():
+    """GET /api/license/status 的数据体：只读缓存 + 档案配置，不触发联网。"""
+    import telemetry
+
+    cfg = load_config()
+    conf = config_store.get_license_config(cfg)
+    st = telemetry.load_state()
+    payload = {
+        "mode": conf["mode"],
+        "plan": str(st.get("plan") or ""),
+        "readonly": bool(st.get("readonly")),
+        "expires_at": str(st.get("expires_at") or ""),
+        "grace_until": str(st.get("grace_until") or ""),
+        "quota": st.get("quota") or {},
+        "license_id": str(st.get("license_id") or ""),
+        "tenant_id": str(st.get("tenant_id") or ""),
+        "domains": st.get("domains") or [],
+        "verified_at": str(st.get("verified_at") or ""),
+        "api_base": conf["api_base"],
+        "activated": bool(conf["token"] or st.get("token")),
+    }
+    if conf["mode"] == "off":
+        payload["reason"] = "local-only（未启用云端许可）"
+    elif payload["readonly"]:
+        payload["reason"] = "宽限期（只读）：可查看历史数据，不可运行新任务"
+    return payload
+
+
+@app.route("/api/license/status", methods=["GET"])
+def license_status():
+    return jsonify(_license_status_payload())
+
+
+@app.route("/api/license/refresh", methods=["POST"])
+def license_refresh():
+    import telemetry
+
+    cfg = load_config()
+    conf = config_store.get_license_config(cfg)
+    if conf["mode"] != "cloud":
+        st = telemetry.LicenseStatus(mode="off", allowed=True, reason="local-only 放行")
+        out = dict(st.__dict__)
+        out.update(_license_status_payload())
+        return jsonify({"ok": True, "status": out})
+    st = telemetry.refresh(cfg=cfg)
+    out = dict(st.__dict__)
+    out.update(_license_status_payload())
+    return jsonify({"ok": st.allowed, "status": out})
+
+
+@app.route("/api/license/activate", methods=["POST"])
+def license_activate():
+    import telemetry
+
+    data = request.get_json(force=True) or {}
+    cfg = load_config()
+    token = str(data.get("token") or "").strip()
+    code = str(data.get("code") or "").strip()
+    email = str(data.get("email") or "").strip()
+    api_base = str(data.get("api_base") or "").strip().rstrip("/")
+
+    if not token and not (code and email):
+        return jsonify({"ok": False, "error": "请填写邀请码 + 邮箱，或直接粘贴许可 token"}), 400
+
+    plan = ""
+    expires_at = ""
+    if code:
+        try:
+            from cloud import db as cloud_db
+            from cloud.invitations import InvitationError, redeem
+
+            dom = telemetry._domain_of(
+                str(cfg.get("wp_url") or cfg.get("gsc_site_url") or ""))
+            with cloud_db.connect() as conn:
+                r = redeem(conn, code=code, email=email, name="",
+                           domains=[dom] if dom else [],
+                           instance_fp=telemetry.instance_fp(),
+                           ip=request.remote_addr)
+            token = r["token"]
+            plan = (r.get("plan") or {}).get("code", "")
+            expires_at = r.get("expires_at", "")
+        except InvitationError as e:
+            return jsonify({"ok": False, "error": e.message, "code": e.code}), e.http_status
+        except Exception as e:  # noqa: BLE001 数据库不可达等
+            return jsonify({"ok": False, "error": f"核销失败：{e}"}), 502
+
+    updates = {"token": token, "mode": "cloud"}
+    if api_base:
+        updates["api_base"] = api_base
+    config_store.set_license_fields(cfg, **updates)
+    save_config(cfg)
+
+    # best-effort：立刻在线校验并写缓存；服务不可达也不阻塞激活
+    # （后续 watchdog / 任务 flush 时会按本地缓存裁决宽限）。
+    st = telemetry.refresh(cfg=cfg)
+    out = _license_status_payload()
+    out.update({"ok": True, "plan": plan or out.get("plan", ""),
+                "expires_at": expires_at or out.get("expires_at", ""),
+                "allowed": st.allowed, "readonly": st.readonly, "reason": st.reason})
+    return jsonify(out)
+
+
 # ---------- 客户档案（多客户配置管理） ----------
 
 def _profile_error(e):

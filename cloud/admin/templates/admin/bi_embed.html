@@ -1,0 +1,49 @@
+{% extends "appbuilder/base.html" %}
+{% block content %}
+<div class="panel panel-primary">
+  <div class="panel-heading"><h3 class="panel-title"><i class="fa fa-bar-chart"></i> BI / Superset 嵌入</h3></div>
+  <div class="panel-body">
+    {% if error %}
+      <div class="alert alert-warning">{{ error }}</div>
+      <p class="text-muted">
+        需要设置环境变量 <code>SUPERSET_BASE_URL</code> 与 <code>SUPERSET_SECRET_KEY</code>
+        （密钥只从环境读取，不入库）。编排见 <code>cloud/deploy/superset/README.md</code>。
+      </p>
+    {% elif not configured %}
+      <p class="text-muted">尚未配置 SUPERSET_BASE_URL：可先配置平台默认（sys_flags: superset.base_url）或环境变量后再嵌入。</p>
+    {% endif %}
+  </div>
+</div>
+
+{% if dashboards %}
+<div class="panel panel-default">
+  <div class="panel-heading"><b>已登记仪表盘</b></div>
+  <div class="panel-body">
+    <ul>
+      {% for d in dashboards %}
+      <li>
+        {% if d.id is defined %}
+          <a href="{{ url_for('BIEmbedView.embed', dashboard_id=d.id) }}">{{ d.name or d.id }}</a>
+        {% else %}
+          <a href="{{ url_for('BIEmbedView.embed', dashboard_id=d) }}">{{ d }}</a>
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    <p class="text-muted">按租户过滤：链接后加 <code>?tenant_id=&lt;uuid&gt;</code>，guest token 会注入对应 rls clause。</p>
+  </div>
+</div>
+{% endif %}
+
+{% if embed %}
+<div class="panel panel-default">
+  <div class="panel-heading"><b>{{ embed.dashboard_id }}</b> · 授权至 {{ embed.expires_at }}</div>
+  <div class="panel-body">
+    {% if embed.rls %}<p class="text-muted">rls：<code>{{ embed.rls | map(attribute='clause') | join(' AND ') }}</code></p>{% endif %}
+    <iframe src="{{ embed.iframe_url }}" style="width:100%;height:75vh;border:0" frameborder="0"></iframe>
+    <p class="text-muted">内嵌地址（含一次性 guest token）：</p>
+    <textarea class="form-control" rows="2" readonly>{{ embed.iframe_url }}</textarea>
+  </div>
+</div>
+{% endif %}
+{% endblock %}

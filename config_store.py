@@ -421,3 +421,35 @@ def import_profile(data, name="", activate=False):
     if activate:
         set_active(name)
     return name
+
+
+# ---------- License / 订阅字段（总后台 §9.1）----------
+# profile 新增三个键：license_mode(off|cloud，默认 off)、license_token(签名许可 JWT)、
+# cloud_api_base(授权服务地址，默认 http://127.0.0.1:8070)。运行时逻辑见 telemetry.py。
+
+LICENSE_MODE_KEY = "license_mode"
+LICENSE_TOKEN_KEY = "license_token"
+CLOUD_API_BASE_KEY = "cloud_api_base"
+DEFAULT_CLOUD_API_BASE = "http://127.0.0.1:8070"
+
+
+def get_license_config(cfg=None):
+    """读取许可相关字段；``cfg=None`` 时读当前激活档案。非法 mode 回落 off。"""
+    cfg = load_active() if cfg is None else (cfg or {})
+    mode = str(cfg.get(LICENSE_MODE_KEY) or "off").strip().lower()
+    return {
+        "mode": mode if mode in ("off", "cloud") else "off",
+        "token": cfg.get(LICENSE_TOKEN_KEY) or "",
+        "api_base": cfg.get(CLOUD_API_BASE_KEY) or DEFAULT_CLOUD_API_BASE,
+    }
+
+
+def set_license_fields(cfg, *, token=None, mode=None, api_base=None):
+    """写许可字段（None 的键保持不变）；保存由调用方 save_profile/save_active 完成。"""
+    if token is not None:
+        cfg[LICENSE_TOKEN_KEY] = token
+    if mode is not None and mode in ("off", "cloud"):
+        cfg[LICENSE_MODE_KEY] = mode
+    if api_base is not None:
+        cfg[CLOUD_API_BASE_KEY] = api_base
+    return cfg

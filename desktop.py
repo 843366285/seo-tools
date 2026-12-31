@@ -80,6 +80,29 @@ def _notify_already_running(port):
         print(f"[已在运行] {msg}")
 
 
+def _license_preflight():
+    """启动预检（§9.6）：best-effort 在线校验并写日志，不阻止启动。
+
+    许可无效 / 宽限期只读时由前端顶栏胶囊与横幅提示；历史数据始终可看。
+    """
+    import core
+
+    log_dir = Path(runtime_paths.data_dir()) / "data" / "logs"   # 与看门狗日志同目录
+    try:
+        st = core.ensure_license(warn_only=True)
+        line = (f"mode={st.mode} allowed={st.allowed} readonly={st.readonly} "
+                f"plan={st.plan} expires_at={st.expires_at} grace_until={st.grace_until} "
+                f"reason={st.reason}")
+        log_dir.mkdir(parents=True, exist_ok=True)
+        (log_dir / "desktop-license.log").write_text(line + "\n", encoding="utf-8")
+    except Exception as e:  # noqa: BLE001 预检永不影响启动
+        try:
+            (log_dir / "desktop-license.log").write_text(
+                f"preflight_failed: {e}\n", encoding="utf-8")
+        except Exception:
+            pass
+
+
 def main():
     running = _existing_instance()
     if running:
@@ -89,6 +112,9 @@ def main():
     port = find_free_port()
     if port != PORT:
         print(f"[提示] 端口 {PORT} 已被占用，自动改用 {port}")
+
+    # License 预检放后台线程：cloud 模式在线校验可能耗时数秒，不拖慢窗口打开
+    threading.Thread(target=_license_preflight, daemon=True).start()
 
     # 登记真实监听端口，让看门狗（若有）探测同一个端口而不是固定 5000
     runtime_paths.write_port_state(port, os.getpid())

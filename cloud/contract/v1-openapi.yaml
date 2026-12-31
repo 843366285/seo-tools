@@ -1,0 +1,179 @@
+openapi: 3.1.0
+info:
+  title: 总后台客户端 API v1
+  version: 1.0.0
+  summary: License 校验 / 事件上报 / 额度查询（归属靠 license_id，不靠 API Key）
+  description: |
+    **契约冻结（2026-12-28）**：服务端内部实现（拆服务、换框架、改库表）不得改变本文件的
+    请求/响应语义与字段名；客户端按此实现。变更走版本化（v1 → v2 另开文件），禁止破坏性修改。
+
+    通用约定：
+    - 时间一律 RFC 3339 UTC（`2026-12-28T07:00:00Z`）；金额一律最小货币单位整数。
+    - 鉴权：`Authorization: Bearer <license_jwt>`（License 本体，Ed25519 签名 JWT）。
+    - 幂等：上报以 `event_id`（UUID）去重；重放不重复入账、不重复扣费。
+    - 错误：HTTP 状态码 + `{"error": {"code": "...", "message": "..."}}`。
+servers:
+  - url: https://api.example.com   # 部署时由 BASE_URL 覆盖；本机联调 http://127.0.0.1:8070
+tags:
+  - name: license
+  - name: ingest
+  - name: quota
+paths:
+  /v1/license/verify:
+    post:
+      tags: [license]
+      summary: 校验 License + 返回配额（每次跑任务前调用）
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                domain: {type: string, example: "www.example.com", description: 当前档案 wp_url 域名}
+                instance_fp: {type: string, description: 设备指纹（离线宽限/防刷辅助）}
+      responses:
+        "200":
+          description: 校验通过（含宽限期内的只读放行）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VerifyOK"
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "429": {$ref: "#/components/responses/RateLimited"}
+  /v1/ingest:
+    post:
+      tags: [ingest]
+      summary: 批量上报事件（幂等，最多 500 条/次）
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [instance_fp, events]
+              properties:
+                instance_fp: {type: string}
+                events:
+                  type: array
+                  maxItems: 500
+                  items: {$ref: "#/components/schemas/EventIn"}
+      responses:
+        "200":
+          description: 受理结果（逐条幂等）
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/IngestReport"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "413": {$ref: "#/components/responses/TooManyEvents"}
+  /v1/me/quota:
+    get:
+      tags: [quota]
+      summary: 查询当前 License 的额度余量
+      security: [{bearerAuth: []}]
+      responses:
+        "200":
+          description: 配额快照
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/QuotaSnapshot"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
+  responses:
+    BadRequest:
+      description: 请求体不合法
+      content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
+    Unauthorized:
+      description: License 缺失/无效/过期/被吊销
+      content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
+    Forbidden:
+      description: 域名不在白名单 / 已降级为只读且请求被禁止
+      content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
+    RateLimited:
+      description: 触发限流
+      content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
+    TooManyEvents:
+      description: 单次上报超过 500 条
+      content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: {type: string, example: domain_not_allowed}
+            message: {type: string}
+    EventIn:
+      type: object
+      required: [event_id, ts, category, metric, value]
+      properties:
+        event_id: {type: string, format: uuid, description: 客户端生成的幂等键}
+        ts: {type: string, format: date-time}
+        site_domain: {type: string, description: 站点域名（摘要事件，非 URL 明细）}
+        category:
+          type: string
+          enum: [lifecycle, consumption, production, outcome, quality]
+        metric: {type: string, example: serp.call}
+        value: {type: number, default: 1}
+        meta: {type: object, additionalProperties: true}
+    VerifyOK:
+      type: object
+      required: [ok, license_id, tenant_id, plan, expires_at, domains, readonly]
+      properties:
+        ok: {type: boolean, example: true}
+        license_id: {type: string, example: lic_01H...}
+        tenant_id: {type: string, format: uuid}
+        plan:
+          type: object
+          properties:
+            code: {type: string, example: pro}
+            name: {type: string}
+            sites_max: {type: integer}
+        expires_at: {type: string, format: date-time}
+        domains: {type: array, items: {type: string}}
+        quota: {type: object, additionalProperties: {$ref: "#/components/schemas/QuotaItem"}}
+        readonly:
+          type: boolean
+          description: true=已到期但仍在宽限期：只拦新任务/新发布，历史数据可看
+        grace_until: {type: string, format: date-time, nullable: true}
+    IngestReport:
+      type: object
+      required: [accepted, duplicates]
+      properties:
+        accepted: {type: integer, description: 本次实际写入条数}
+        duplicates: {type: integer, description: 因 event_id 已存在被幂等跳过的条数}
+        rejected:
+          type: array
+          items:
+            type: object
+            properties:
+              event_id: {type: string}
+              reason: {type: string}
+    QuotaSnapshot:
+      type: object
+      required: [tenant_id, plan, quota]
+      properties:
+        tenant_id: {type: string, format: uuid}
+        as_of: {type: string, format: date-time}
+        plan:
+          type: object
+          properties: {code: {type: string}, name: {type: string}}
+        quota:
+          type: object
+          additionalProperties: {$ref: "#/components/schemas/QuotaItem"}
+    QuotaItem:
+      type: object
+      required: [used]
+      properties:
+        limit: {type: integer, nullable: true, description: null=不限}
+        used: {type: integer}
+        left: {type: integer, nullable: true, description: limit-used；limit 为 null 时亦为 null}

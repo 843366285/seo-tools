@@ -1,0 +1,61 @@
+# §6.7 Superset 嵌入编排（独立栈；不随主 compose 自动启动）。
+#
+#   cp .env.example .env   # 填 SECRET_KEY / METADATA_DB_PASSWORD
+#   docker compose -f cloud/deploy/superset/docker-compose.yml up -d --build
+#
+# 说明：
+# - 元数据库用独立 PG 容器，**不是** cloud_dev；BI 通过 bi_ro 只读角色直连 cloud_dev；
+# - SECRET_KEY 必须与后台签发 guest token 用的 SUPERSET_SECRET_KEY 一致；
+# - 镜像固定 tag（3.1.3），升级按官方 release note 复核。
+services:
+  superset-db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: superset
+      POSTGRES_DB: superset
+      POSTGRES_PASSWORD: ${METADATA_DB_PASSWORD:?set METADATA_DB_PASSWORD in .env}
+    volumes:
+      - superset_db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U superset"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+
+  superset:
+    image: apache/superset:3.1.3
+    restart: unless-stopped
+    depends_on:
+      superset-db: { condition: service_healthy }
+    environment:
+      SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY in .env}
+      SQLALCHEMY_DATABASE_URI: postgresql+psycopg://superset:${METADATA_DB_PASSWORD}@superset-db:5432/superset
+      REDIS_URL: redis://redis:6379/0
+      EMBEDDED_SUPERSET: "true"
+      GUEST_ROLE_NAME: Gamma
+      TALISMAN_ENABLED: "false"
+      WTF_CSRF_ENABLED: "false"
+      # 仅监听回环；反代负责 TLS 与来源限制
+      SUPERSET_WEBSERVER_ADDRESS: 127.0.0.1
+      SUPERSET_WEBSERVER_PORT: 8088
+    ports:
+      - "127.0.0.1:8088:8088"
+    volumes:
+      - ./superset_config.py:/app/superset_config.py:ro
+    command: >
+      sh -c "superset db upgrade &&
+             superset init &&
+             gunicorn --bind 127.0.0.1:8088 'superset.app:create_app()'"
+
+  # 可选：初始化管理员（首次使用；生产用 fab create-admin 单独执行）
+  # superset-init:
+  #   image: apache/superset:3.1.3
+  #   depends_on: [superset]
+  #   command: sh -c "superset fab create-admin --username admin --firstname a --lastname b --email a@b.c --password changeme"
+volumes:
+  superset_db:

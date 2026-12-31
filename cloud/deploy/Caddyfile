@@ -1,0 +1,34 @@
+# 总后台反代（§10.1）：自动 HTTPS，仅暴露 API 与后台两个域名。
+# 域名经环境变量注入：API_HOST / ADMIN_HOST（默认占位，部署前必须改）。
+#
+# 上游用 compose 服务名（caddy 容器内的 127.0.0.1 是本容器，不是宿主机/其他容器；
+# api/admin 在各自容器监听 0.0.0.0:8070/8099，经 compose 网络可达）。
+{$API_HOST:api.example.com} {
+	encode zstd gzip
+	reverse_proxy api:8070
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy strict-origin-when-cross-origin
+	}
+	log {
+		output stdout
+		format console
+	}
+}
+
+{$ADMIN_HOST:admin.example.com} {
+	encode zstd gzip
+	reverse_proxy admin:8099
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy strict-origin-when-cross-origin
+	}
+	log {
+		output stdout
+		format console
+	}
+}

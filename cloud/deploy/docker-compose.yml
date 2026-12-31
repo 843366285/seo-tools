@@ -1,0 +1,137 @@
+# 总后台容器编排（§10.1）：pg + 迁移/初始化 + /v1 API + F.A.B. 后台 + Caddy 反代。
+#
+# 用法（在 cloud/deploy/ 下）：
+#   cp .env.example .env                  # 填 POSTGRES_* / MIGRATOR_* / APP_* / ADMIN_* 等
+#   docker compose up -d db
+#   docker compose run --rm initdb            # 幂等建角色/授权（cloud_app、cloud_migrator）
+#   docker compose run --rm migrate           # 建表
+#   docker compose run --rm init              # ab_* 元数据 + 管理员（首次）
+#   docker compose up -d api admin caddy
+#
+# 云中立：换云只改 .env 的数据库地址与对象存储配置，编排不变。
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-cloud_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD required}
+      POSTGRES_DB: ${POSTGRES_DB:-cloud}
+      TZ: ${TZ:-UTC}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ../backups:/backups:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-cloud_admin} -d ${POSTGRES_DB:-cloud}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  initdb:
+    # 幂等初始化最小权限账号：cloud_migrator（库 owner/DDL）+ cloud_app（仅 DML），
+    # 并授权既有库的表/序列（新库由 postgres 镜像建出后由本服务改 owner）。
+    build:
+      context: ..
+      dockerfile: cloud/deploy/Dockerfile
+    command: python -m cloud.scripts.init_db
+    environment:
+      ADMIN_DATABASE_URL: postgresql://${POSTGRES_USER:-cloud_admin}:${POSTGRES_PASSWORD}@db:5432/postgres
+      INITDB_DATABASE: ${POSTGRES_DB:-cloud}
+      INITDB_MIGRATOR_PASSWORD: ${MIGRATOR_PASSWORD:?MIGRATOR_PASSWORD required}
+      INITDB_APP_PASSWORD: ${APP_PASSWORD:?APP_PASSWORD required}
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  migrate:
+    build:
+      context: ..
+      dockerfile: cloud/deploy/Dockerfile
+    command: alembic -c cloud/alembic.ini upgrade head
+    environment:
+      MIGRATION_DATABASE_URL: postgresql://${MIGRATOR_USER:-cloud_migrator}:${MIGRATOR_PASSWORD:?MIGRATOR_PASSWORD required}@db:5432/${POSTGRES_DB:-cloud}
+    depends_on:
+      initdb:
+        condition: service_completed_successfully
+    restart: "no"
+
+  init:
+    build:
+      context: ..
+      dockerfile: cloud/deploy/Dockerfile
+    command: >
+      sh -c "python -m cloud.admin.fab_init --username $${ADMIN_USER:-admin}
+             --email $${ADMIN_EMAIL:?ADMIN_EMAIL required}
+             --password $${ADMIN_PASSWORD:?ADMIN_PASSWORD required}"
+    environment:
+      MIGRATION_DATABASE_URL: postgresql://${MIGRATOR_USER}:${MIGRATOR_PASSWORD:?MIGRATOR_PASSWORD required}@db:5432/${POSTGRES_DB:-cloud}
+      ADMIN_USER: ${ADMIN_USER:-admin}
+      ADMIN_EMAIL: ${ADMIN_EMAIL}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: "no"
+
+  api:
+    build:
+      context: ..
+      dockerfile: cloud/deploy/Dockerfile
+    environment:
+      SERVICE: api
+      DATABASE_URL: postgresql://${APP_USER:-cloud_app}:${APP_PASSWORD:?APP_PASSWORD required}@db:5432/${POSTGRES_DB:-cloud}
+      LICENSE_SIGNING_KEY: ${LICENSE_SIGNING_KEY:?LICENSE_SIGNING_KEY required}
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8070:8070"   # 仅回环；对外一律走 Caddy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8070/healthz', timeout=5).status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    restart: unless-stopped
+
+  admin:
+    build:
+      context: ..
+      dockerfile: cloud/deploy/Dockerfile
+    environment:
+      SERVICE: admin
+      DATABASE_URL: postgresql://${APP_USER:-cloud_app}:${APP_PASSWORD:?APP_PASSWORD required}@db:5432/${POSTGRES_DB:-cloud}
+      ADMIN_SECRET_KEY: ${ADMIN_SECRET_KEY:?ADMIN_SECRET_KEY required}
+      ADMIN_USER: ${ADMIN_USER:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD}
+      LICENSE_SIGNING_KEY: ${LICENSE_SIGNING_KEY:?LICENSE_SIGNING_KEY required}
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8099:8099"
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2-alpine
+    depends_on:
+      - api
+      - admin
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      API_HOST: ${API_HOST:-api.example.com}
+      ADMIN_HOST: ${ADMIN_HOST:-admin.example.com}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:

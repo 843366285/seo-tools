@@ -1,0 +1,16 @@
+# cloud/ 子项目依赖（总后台：License / 订阅 / 邀请码 / 埋点）
+# 安装：.venv\Scripts\python.exe -m pip install -r cloud\requirements.txt
+sqlalchemy>=2.0
+alembic>=1.13
+psycopg[binary]>=3.1
+python-dotenv>=1.0
+# 总后台（POC/P1）：Flask-AppBuilder 以依赖方式集成，不 fork 源码
+flask>=3.0
+flask-appbuilder>=5.3
+
+# 客户端验签（本地 license_state.json 宽限裁决）
+cryptography>=42
+# 生产 WSGI server（§10.1：waitress-serve 承载 /v1 API 与 F.A.B. 后台）
+waitress>=3.0
+# §6.6 自定义域名持有校验（DNS TXT _ffverify.<domain>，branding.check_custom_domain）
+dnspython>=2.6
